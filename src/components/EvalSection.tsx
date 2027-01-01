@@ -16,7 +16,7 @@ export default function EvalSection({ eval: evalState }: EvalBarProps) {
           <div className="eval-bar__fill" style={{ width: '50%' }} />
         </div>
         <div style={{ fontSize: 13, color: '#6B7280', marginTop: 10 }}>
-          Stockfish анализирует…
+          Анализ позиции…
         </div>
       </div>
     );
@@ -38,7 +38,7 @@ export default function EvalSection({ eval: evalState }: EvalBarProps) {
       </div>
       <div className="eval-section__best">
         <span>Лучший ход:</span>
-        <span className="eval-section__best-move">{evalState.bestMove}</span>
+        <span className="eval-section__best-move">{evalState.bestMove || '—'}</span>
       </div>
       <div className="eval-section__accuracy">
         <div className="eval-section__acc-item">
