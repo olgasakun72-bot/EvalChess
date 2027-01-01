@@ -945,6 +945,60 @@ body {
 ::-webkit-scrollbar-thumb { background: #D1D5DB; border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: #9CA3AF; }
 
+/* Visitor Counter */
+.visitor-counter {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 16px;
+  background: var(--card);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  margin-left: 16px;
+}
+
+.visitor-counter__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.visitor-counter__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.visitor-counter__dot--online {
+  background: var(--green);
+  animation: pulse 2s infinite;
+}
+
+.visitor-counter__value {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.visitor-counter__value--peak {
+  color: var(--orange);
+}
+
+.visitor-counter__label {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.visitor-counter__divider {
+  width: 1px;
+  height: 28px;
+  background: var(--border);
+}
+
 /* Responsive */
 @media (max-width: 1200px) {
   .game-layout { grid-template-columns: 1fr; }

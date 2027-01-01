@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>EvalChess — Redirect</title>
+  <script>
+    // SPA redirect for GitHub Pages
+    var pathSegments = window.location.pathname.split('/').filter(function(s){ return s.length > 0 });
+    var repoName = pathSegments[0] || 'EvalChess';
+    var newUrl = window.location.origin + '/' + repoName + '/#' + window.location.pathname + window.location.search;
+    window.location.replace(newUrl);
+  </script>
+</head>
+<body>
+  <p>Redirecting to <a href="/EvalChess/">EvalChess</a>...</p>
+</body>
+</html>

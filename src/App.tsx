@@ -7,6 +7,7 @@ import EvalSection from './components/EvalSection';
 import ChatPanel from './components/ChatPanel';
 import GameArchive from './components/GameArchive';
 import CreateRoomModal from './components/CreateRoomModal';
+import VisitorCounter from './components/VisitorCounter';
 import { evaluatePositionWithBestMove } from './lib/stockfish';
 import { classifyMove, calculateCpLoss } from './lib/evaluation';
 import type { 
@@ -238,6 +239,7 @@ function App() {
             {gameMode === '2v2' ? 'Дуэль на четверых' : 'Классика 1×1'}
           </div>
           <div className="top-bar__control">10+5</div>
+          <VisitorCounter />
         </div>
         <div className="top-bar__actions">
           <button className="btn btn--secondary" onClick={() => setShowCreateModal(true)}>
