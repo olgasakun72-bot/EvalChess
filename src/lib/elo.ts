@@ -9,6 +9,10 @@ export interface BotPreset {
   label: string;
   elo: number;
   depth: number;
+  /** Time budget in ms for iterative deepening search */
+  timeBudgetMs: number;
+  /** Whether to consult opening book for early moves */
+  useBook: boolean;
   /** Probability of making a suboptimal/blundery move */
   blunderRate: number;
   /** Centipawn jitter added to candidate move scores */
@@ -21,37 +25,45 @@ export const BOT_PRESETS: Record<BotDifficulty, BotPreset> = {
     id: 'novice',
     label: 'Новичок',
     elo: 600,
-    depth: 1,
-    blunderRate: 0.45,
-    noiseCp: 260,
+    depth: 2,
+    timeBudgetMs: 120,
+    useBook: false,
+    blunderRate: 0.36,
+    noiseCp: 220,
     desc: 'Часто ошибается и зевает фигуры',
   },
   amateur: {
     id: 'amateur',
     label: 'Любитель',
     elo: 1100,
-    depth: 2,
-    blunderRate: 0.2,
-    noiseCp: 90,
-    desc: 'Видит простые взятия и угрозы',
+    depth: 3,
+    timeBudgetMs: 320,
+    useBook: false,
+    blunderRate: 0.14,
+    noiseCp: 75,
+    desc: 'Видит простые взятия, вилки и защиты',
   },
   club: {
     id: 'club',
     label: 'Клубный',
     elo: 1600,
-    depth: 2,
-    blunderRate: 0.04,
-    noiseCp: 22,
-    desc: 'Крепкая тактика и позиционная игра',
+    depth: 4,
+    timeBudgetMs: 850,
+    useBook: true,
+    blunderRate: 0.02,
+    noiseCp: 16,
+    desc: 'Просчитывает размены, перебой защиты и тактику',
   },
   master: {
     id: 'master',
     label: 'Мастер',
     elo: 2100,
-    depth: 3,
+    depth: 5,
+    timeBudgetMs: 2000,
+    useBook: true,
     blunderRate: 0,
     noiseCp: 0,
-    desc: 'Считает варианты, размены и маты',
+    desc: 'Глубокий просчёт: отвлечение, связки, перегрузка и маты',
   },
 };
 

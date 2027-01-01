@@ -15,7 +15,7 @@ import Trainer from './components/Trainer';
 import TeamManager from './components/TeamManager';
 import ReplayModal from './components/ReplayModal';
 import SvgIcon from './components/SvgIcon';
-import { chooseBotMove, evaluatePositionWithBestMove } from './lib/stockfish';
+import { chooseBotMoveAsync, evaluatePositionWithBestMove } from './lib/stockfish';
 import { evaluatePlayedMove } from './lib/evaluation';
 import {
   BOT_DIFFICULTY_LIST,
@@ -668,20 +668,19 @@ function AppInner() {
       if (!offlineRoom) setBotThinking(false);
       return;
     }
+    let cancelled = false;
     setBotThinking(true);
     const targetFen = room.fen;
     const diff: BotDifficulty = onlineActive?.botDifficulty || room.botDifficulty || prefs.botDifficulty;
     const delayMs = randomBotDelayMs();
 
-    const timer = setTimeout(() => {
-      const latest = latestRoomRef.current;
-      if (!latest || latest.result || latest.fen !== targetFen || !isWsConnected()) {
-        setBotThinking(false);
-        return;
-      }
-      const mv = chooseBotMove(targetFen, diff);
+    // Run deep Web Worker search IN PARALLEL with human 7–12s thinking delay (0ms UI lag!)
+    const waitDelay = new Promise<void>(resolve => setTimeout(resolve, delayMs));
+    Promise.all([chooseBotMoveAsync(targetFen, diff), waitDelay]).then(([mv]) => {
+      if (cancelled) return;
       setBotThinking(false);
-      if (!mv) return;
+      const latest = latestRoomRef.current;
+      if (!mv || !latest || latest.result || latest.fen !== targetFen || !isWsConnected()) return;
       sendWs({
         type: 'make_move',
         from: mv.from,
@@ -689,15 +688,15 @@ function AppInner() {
         promotion: mv.promotion,
         byBot: true,
       });
-    }, delayMs);
+    });
 
     return () => {
-      clearTimeout(timer);
+      cancelled = true;
       setBotThinking(false);
     };
   }, [onlineBotShouldMove, room?.roomId, room?.fen, room?.activePlayerId, room?.result, prefs.botDifficulty]);
 
-  // Bot reply in OFFLINE mode — random human-like 7–12s delay!
+  // Bot reply in OFFLINE mode — random human-like 7–12s delay + deep background Web Worker search!
   // Keyed strictly on (roomId, fen, result, activePlayerId) so the 1s clock tick NEVER resets it!
   const offlineActive = activePlayerOf(offlineRoom);
   const offlineBotShouldMove = Boolean(
@@ -712,27 +711,25 @@ function AppInner() {
       if (!onlineBotShouldMove) setBotThinking(false);
       return;
     }
+    let cancelled = false;
     setBotThinking(true);
     const targetFen = offlineRoom.fen;
     const diff: BotDifficulty = offlineActive?.botDifficulty || offlineRoom.botDifficulty || prefs.botDifficulty;
     const delayMs = randomBotDelayMs();
 
-    const timer = setTimeout(() => {
-      const latest = latestOfflineRef.current;
-      if (!latest || latest.result || latest.fen !== targetFen) {
-        setBotThinking(false);
-        return;
-      }
-      const mv = chooseBotMove(targetFen, diff);
+    const waitDelay = new Promise<void>(resolve => setTimeout(resolve, delayMs));
+    Promise.all([chooseBotMoveAsync(targetFen, diff), waitDelay]).then(([mv]) => {
+      if (cancelled) return;
       setBotThinking(false);
-      if (!mv) return;
+      const latest = latestOfflineRef.current;
+      if (!mv || !latest || latest.result || latest.fen !== targetFen) return;
       setOfflineRoom(prev => (prev && !prev.result && prev.fen === targetFen)
         ? applyOfflineMove(prev, mv.from, mv.to, mv.promotion)
         : prev);
-    }, delayMs);
+    });
 
     return () => {
-      clearTimeout(timer);
+      cancelled = true;
       setBotThinking(false);
     };
   }, [offlineBotShouldMove, offlineRoom?.roomId, offlineRoom?.fen, offlineRoom?.activePlayerId, offlineRoom?.result, prefs.botDifficulty]);
