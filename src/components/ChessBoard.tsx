@@ -11,17 +11,40 @@ interface ChessBoardProps {
   onArrowDraw?: (from: string, to: string) => void;
   playerColor?: 'w' | 'b';
   lastMove?: { from: string; to: string } | null;
+  /** Callback when a square is right-clicked (for drawing) */
+  onRightClick?: (sq: string) => void;
+  /** Show coordinate labels */
+  coordinates?: boolean;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
 
+// Arrow marker SVG
+const ARROW_MARKER = (id: string, color: string) => (
+  <marker
+    key={id}
+    id={id}
+    markerWidth="0.35"
+    markerHeight="0.35"
+    refX="0.15"
+    refY="0.15"
+    orient="auto"
+  >
+    <polygon points="0,0 0.3,0.15 0,0.3" fill={color} />
+  </marker>
+);
+
 export default function ChessBoard({ 
-  game, onMove, disabled = false, arrows = [], onArrowDraw, playerColor = 'w', lastMove 
+  game, onMove, disabled = false, arrows = [], onArrowDraw, playerColor = 'w', lastMove,
+  coordinates = true
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
+  const [dragPiece, setDragPiece] = useState<{ sq: string; x: number; y: number } | null>(null);
+  const [dragOver, setDragOver] = useState<string | null>(null);
   const [arrowStart, setArrowStart] = useState<string | null>(null);
+  const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const flipped = playerColor === 'b';
 
@@ -65,6 +88,16 @@ export default function ChessBoard({
     return (row + col) % 2 === 0;
   }
 
+  function getSquareFromClient(clientX: number, clientY: number): string | null {
+    if (!boardRef.current) return null;
+    const rect = boardRef.current.getBoundingClientRect();
+    const sqSize = rect.width / 8;
+    const col = Math.floor((clientX - rect.left) / sqSize);
+    const row = Math.floor((clientY - rect.top) / sqSize);
+    if (row < 0 || row > 7 || col < 0 || col > 7) return null;
+    return coordToSq(row, col);
+  }
+
   const handleSquareClick = useCallback((row: number, col: number) => {
     if (disabled) return;
     const sq = coordToSq(row, col);
@@ -106,11 +139,88 @@ export default function ChessBoard({
     }
   }, [arrowStart, onArrowDraw]);
 
+  // ---- Drag and Drop ----
+  const handleMouseDown = useCallback((e: React.MouseEvent, row: number, col: number) => {
+    if (disabled || e.button !== 0) return;
+    const piece = getSquare(row, col);
+    if (piece && piece.color === turn) {
+      const sq = coordToSq(row, col);
+      // Don't drag if square is selected and has legal moves showing
+      if (selected !== sq) {
+        setSelected(sq);
+        setLegalMoves(getLegalMovesFrom(sq));
+      }
+      setDragPiece({ sq, x: e.clientX, y: e.clientY });
+    }
+  }, [disabled, turn, selected]);
+
+  const handleDragMove = useCallback((e: React.MouseEvent) => {
+    if (dragPiece) {
+      setDragPiece(prev => prev ? { ...prev, x: e.clientX, y: e.clientY } : null);
+      setMousePos({ x: e.clientX, y: e.clientY });
+      const sq = getSquareFromClient(e.clientX, e.clientY);
+      setDragOver(sq);
+    }
+  }, [dragPiece]);
+
+  const handleDragEnd = useCallback((e: React.MouseEvent) => {
+    if (!dragPiece) return;
+    const targetSq = getSquareFromClient(e.clientX, e.clientY);
+    if (targetSq && targetSq !== dragPiece.sq && legalMoves.includes(targetSq)) {
+      const selPiece = game.get(dragPiece.sq as any);
+      if (selPiece?.type === 'p' && (targetSq[1] === '1' || targetSq[1] === '8')) {
+        onMove(dragPiece.sq, targetSq, 'q');
+      } else {
+        onMove(dragPiece.sq, targetSq);
+      }
+    }
+    setDragPiece(null);
+    setDragOver(null);
+    setMousePos(null);
+    setSelected(null);
+    setLegalMoves([]);
+  }, [dragPiece, legalMoves, game, onMove]);
+
+  const handleGlobalMouseMove = useCallback((e: MouseEvent) => {
+    if (dragPiece) {
+      setDragPiece(prev => prev ? { ...prev, x: e.clientX, y: e.clientY } : null);
+      setMousePos({ x: e.clientX, y: e.clientY });
+      const sq = getSquareFromClient(e.clientX, e.clientY);
+      setDragOver(sq);
+    }
+  }, [dragPiece]);
+
+  const handleGlobalMouseUp = useCallback((e: MouseEvent) => {
+    if (!dragPiece) return;
+    const targetSq = getSquareFromClient(e.clientX, e.clientY);
+    if (targetSq && targetSq !== dragPiece.sq && legalMoves.includes(targetSq)) {
+      const selPiece = game.get(dragPiece.sq as any);
+      if (selPiece?.type === 'p' && (targetSq[1] === '1' || targetSq[1] === '8')) {
+        onMove(dragPiece.sq, targetSq, 'q');
+      } else {
+        onMove(dragPiece.sq, targetSq);
+      }
+    }
+    setDragPiece(null);
+    setDragOver(null);
+    setMousePos(null);
+    setSelected(null);
+    setLegalMoves([]);
+  }, [dragPiece, legalMoves, game, onMove]);
+
+  // Attach global listeners for drag
+  const isDragging = dragPiece !== null;
+
   const rows = flipped ? [...Array(8)].map((_, i) => 7 - i) : [...Array(8)].map((_, i) => i);
   const cols = flipped ? [...Array(8)].map((_, i) => 7 - i) : [...Array(8)].map((_, i) => i);
 
   return (
-    <div className="board-wrapper">
+    <div 
+      className="board-wrapper"
+      onMouseMove={handleDragMove}
+      onMouseUp={handleDragEnd}
+      onMouseLeave={() => { if (dragPiece) { setDragPiece(null); setDragOver(null); setMousePos(null); } }}
+    >
       <div className="chess-board" ref={boardRef}>
         {rows.map(row => cols.map(col => {
           const sq = coordToSq(row, col);
@@ -121,6 +231,8 @@ export default function ChessBoard({
           const isCapture = isLegal && piece !== null;
           const isLastMove = lastMove && (sq === lastMove.from || sq === lastMove.to);
           const isCheck = kingSquare === sq;
+          const isDraggingThis = dragPiece?.sq === sq;
+          const isDragOver = dragOver === sq;
           const isFile = flipped ? row === 7 : row === 7;
           const isRank = flipped ? col === 0 : col === 0;
 
@@ -130,24 +242,26 @@ export default function ChessBoard({
           if (isLegal && isCapture) className += ' square--legal-capture';
           if (isCheck) className += ' square--check';
           if (isLastMove) className += ' square--last-move';
+          if (isDragOver && dragPiece) className += ' square--drag-over';
 
           return (
             <div
               key={sq}
               className={className}
-              onClick={() => handleSquareClick(row, col)}
+              onClick={() => !isDragging && handleSquareClick(row, col)}
               onContextMenu={(e) => handleContextMenu(e, row, col)}
+              onMouseDown={(e) => !isDragging && handleMouseDown(e, row, col)}
             >
-              {piece && (() => {
+              {piece && !isDraggingThis && (() => {
                 const svg = getPieceSvg(piece);
                 return svg ? (
                   <div className="square__piece" dangerouslySetInnerHTML={{ __html: svg }} />
                 ) : null;
               })()}
-              {isFile && (
+              {coordinates && isFile && (
                 <span className="square__coord square__coord--file">{FILES[col]}</span>
               )}
-              {isRank && (
+              {coordinates && isRank && (
                 <span className="square__coord square__coord--rank">{RANKS[row]}</span>
               )}
             </div>
@@ -155,11 +269,18 @@ export default function ChessBoard({
         }))}
       </div>
       
-      {/* Arrows overlay */}
+      {/* Arrows overlay — chess.com style SVG */}
       <svg className="arrows-overlay" viewBox="0 0 8 8" preserveAspectRatio="none">
+        <defs>
+          {arrows.map((arrow, i) => {
+            const markerId = `arrow-head-${i}`;
+            return ARROW_MARKER(markerId, arrow.color);
+          })}
+        </defs>
         {arrows.map((arrow, i) => {
           const fromCoord = sqToCoord(arrow.from);
           const toCoord = sqToCoord(arrow.to);
+          const markerId = `arrow-head-${i}`;
           return (
             <line
               key={i}
@@ -168,21 +289,61 @@ export default function ChessBoard({
               x2={toCoord.col + 0.5}
               y2={toCoord.row + 0.5}
               stroke={arrow.color}
-              strokeWidth="0.12"
+              strokeWidth="0.18"
+              strokeLinecap="round"
+              opacity="0.85"
+              markerEnd={`url(#${markerId})`}
+            />
+          );
+        })}
+        {arrowStart && mousePos && boardRef.current && (() => {
+          const rect = boardRef.current.getBoundingClientRect();
+          const sqSize = rect.width / 8;
+          const fromCoord = sqToCoord(arrowStart);
+          const mx = (mousePos.x - rect.left) / sqSize;
+          const my = (mousePos.y - rect.top) / sqSize;
+          return (
+            <line
+              x1={fromCoord.col + 0.5}
+              y1={fromCoord.row + 0.5}
+              x2={mx}
+              y2={my}
+              stroke="rgba(79, 70, 229, 0.7)"
+              strokeWidth="0.15"
               strokeLinecap="round"
               opacity="0.7"
             />
           );
-        })}
-        {arrowStart && (
-          <circle
-            cx={sqToCoord(arrowStart).col + 0.5}
-            cy={sqToCoord(arrowStart).row + 0.5}
-            r="0.2"
-            fill="rgba(79, 70, 229, 0.5)"
-          />
-        )}
+        })()}
       </svg>
+
+      {/* Dragged piece overlay */}
+      {dragPiece && (() => {
+        const piece = game.get(dragPiece.sq as any);
+        if (!piece) return null;
+        const svg = getPieceSvg(piece);
+        if (!svg) return null;
+        if (!boardRef.current) return null;
+        const rect = boardRef.current.getBoundingClientRect();
+        const sqSize = rect.width / 8;
+        const x = dragPiece.x - rect.left - sqSize / 2;
+        const y = dragPiece.y - rect.top - sqSize / 2;
+        return (
+          <div
+            className="dragged-piece"
+            style={{
+              position: 'absolute',
+              left: x,
+              top: y,
+              width: sqSize,
+              height: sqSize,
+              pointerEvents: 'none',
+              zIndex: 100,
+            }}
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+        );
+      })()}
     </div>
   );
 }

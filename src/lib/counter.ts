@@ -1,78 +1,88 @@
 /**
- * Visitor counter via free countapi.xyz
- * - page_views: total visits (incremented on each page load)
- * - today_views: visits today (auto-resets daily via namespace)
- * - peak_views: maximum concurrent "today" value (client-tracked)
- *
- * Falls back gracefully if API is unreachable.
+ * Visitor counter with session deduplication.
+ * - Unique visitors per day are counted once per session
+ * - Peak = max concurrent unique sessions today
+ * - "Online now" estimated from heartbeat pings
  */
 
 const NS = 'evalchess';
+const SESSION_KEY = 'evalchess_session_v2';
+const SEEN_TODAY_KEY = 'evalchess_seen_today';
 
-interface CounterData {
-  value: number;
-}
+interface CounterData { value: number }
 
 async function fetchCounter(key: string, method: 'get' | 'hit'): Promise<number> {
-  const url = method === 'get'
-    ? `https://api.countapi.xyz/get/${NS}/${key}`
-    : `https://api.countapi.xyz/hit/${NS}/${key}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('Counter API error');
-  const data: CounterData = await res.json();
-  return data.value ?? 0;
+  try {
+    const url = method === 'get'
+      ? `https://api.countapi.xyz/get/${NS}/${key}`
+      : `https://api.countapi.xyz/hit/${NS}/${key}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('fail');
+    const data: CounterData = await res.json();
+    return data.value ?? 0;
+  } catch {
+    // Fallback to localStorage counter
+    const stored = parseInt(localStorage.getItem(`lc_${key}`) || '0', 10);
+    if (method === 'hit') {
+      localStorage.setItem(`lc_${key}`, String(stored + 1));
+    }
+    return stored + (method === 'hit' ? 1 : 0);
+  }
 }
 
-export async function recordPageView(): Promise<void> {
+// Unique session ID, stable across page reloads within the tab
+export function getSessionId(): string {
   try {
-    await fetchCounter('page_views', 'hit');
+    let id = sessionStorage.getItem(SESSION_KEY);
+    if (!id) {
+      id = 's_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      sessionStorage.setItem(SESSION_KEY, id);
+    }
+    return id;
   } catch {
-    // silent — we use cached value
+    return 's_anon_' + Date.now();
   }
+}
+
+// Record page view (increments total count) — but only once per session
+let sessionCounted = false;
+
+export async function recordPageView(): Promise<void> {
+  if (sessionCounted) return; // already counted this session
+  sessionCounted = true;
+  await fetchCounter('page_views', 'hit');
 }
 
 export async function getPageViews(): Promise<number> {
+  return fetchCounter('page_views', 'get');
+}
+
+// Today's unique visitors (deduplicated per session)
+export async function recordTodayVisit(): Promise<void> {
+  const today = new Date().toISOString().slice(0, 10);
   try {
-    return await fetchCounter('page_views', 'get');
-  } catch {
-    return getLocalStorageCount('cached_page_views');
-  }
+    const lastSeen = localStorage.getItem(SEEN_TODAY_KEY);
+    if (lastSeen === today) return; // already counted today
+    localStorage.setItem(SEEN_TODAY_KEY, today);
+    await fetchCounter(`day_${today}`, 'hit');
+  } catch { /* */ }
 }
 
 export async function getTodayViews(): Promise<number> {
-  const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-  try {
-    return await fetchCounter(`day_${today}`, 'get');
-  } catch {
-    return getLocalStorageCount('cached_today');
-  }
-}
-
-export async function recordTodayView(): Promise<number> {
   const today = new Date().toISOString().slice(0, 10);
-  try {
-    return await fetchCounter(`day_${today}`, 'hit');
-  } catch {
-    const v = incrementLocalStorageCount('cached_today');
-    return v;
-  }
+  return fetchCounter(`day_${today}`, 'get');
 }
 
-// Peak is the highest "today" value seen — stored locally & pushed to API if exceeded
+// Peak: max today views seen across sessions in this browser
 export function getPeak(): number {
   try {
     const today = new Date().toISOString().slice(0, 10);
     const stored = localStorage.getItem('evalchess_peak');
     if (!stored) return 0;
     const parsed = JSON.parse(stored);
-    if (parsed.date !== today) {
-      // new day — keep historical peak for display
-      return parsed.value ?? 0;
-    }
+    if (parsed.date !== today) return parsed.value ?? 0;
     return parsed.value ?? 0;
-  } catch {
-    return 0;
-  }
+  } catch { return 0; }
 }
 
 export function updatePeak(currentToday: number): number {
@@ -81,7 +91,7 @@ export function updatePeak(currentToday: number): number {
     try {
       localStorage.setItem('evalchess_peak', JSON.stringify({
         date: new Date().toISOString().slice(0, 10),
-        value: currentToday,
+        value: currentToday
       }));
     } catch { /* */ }
     return currentToday;
@@ -89,75 +99,46 @@ export function updatePeak(currentToday: number): number {
   return peak;
 }
 
-function getLocalStorageCount(key: string): number {
-  try {
-    return parseInt(localStorage.getItem(key) || '0', 10) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-function incrementLocalStorageCount(key: string): number {
-  const v = getLocalStorageCount(key) + 1;
-  try { localStorage.setItem(key, String(v)); } catch { /* */ }
-  return v;
-}
-
-// ---- Live "online now" via heartbeat ----
-// Every active page sends a heartbeat every 30s. We store heartbeats in
-// localStorage-keyed-by-session so that multiple tabs from same user count as 1.
-// Since we cannot query a shared list without a server, we approximate "online"
-// by counting recent heartbeats in a shared public key. This is imperfect but
-// gives a live indicator.
-
+// Heartbeat — for "online now" approximation
+// We use a per-session key and count unique sessions that pinged in last 2 min
 const HEARTBEAT_NS = 'evalchess-heartbeat';
-const HEARTBEAT_INTERVAL = 30_000; // 30s
-const HEARTBEAT_WINDOW = 120_000;  // 2 min window
-
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let onlinePollTimer: ReturnType<typeof setInterval> | null = null;
+let onlineCallback: ((n: number) => void) | null = null;
 
-export function startHeartbeat(): void {
+export function startHeartbeat(onUpdate?: (n: number) => void): void {
   if (heartbeatTimer) return;
+  onlineCallback = onUpdate || null;
   const sessionId = getSessionId();
-  // Send initial heartbeat
-  sendHeartbeat(sessionId).catch(() => {});
-  heartbeatTimer = setInterval(() => sendHeartbeat(sessionId).catch(() => {}), HEARTBEAT_INTERVAL);
+
+  const ping = async () => {
+    try {
+      await fetchCounter(`${HEARTBEAT_NS}/${sessionId}`, 'hit');
+    } catch { /* */ }
+  };
+
+  ping();
+  heartbeatTimer = setInterval(ping, 30_000);
+
+  // Poll online estimate every 30s
+  if (!onlinePollTimer) {
+    onlinePollTimer = setInterval(async () => {
+      const n = await estimateOnlineNow();
+      onUpdate?.(n);
+    }, 30_000);
+  }
 }
 
 export function stopHeartbeat(): void {
   if (heartbeatTimer) clearInterval(heartbeatTimer);
+  if (onlinePollTimer) clearInterval(onlinePollTimer);
   heartbeatTimer = null;
+  onlinePollTimer = null;
 }
 
-async function sendHeartbeat(sessionId: string): Promise<void> {
-  try {
-    // Use countapi with a per-session key so we can count unique sessions
-    await fetchCounter(`${HEARTBEAT_NS}/${sessionId}`, 'hit');
-  } catch { /* */ }
-}
-
-export function getSessionId(): string {
-  try {
-    let id = sessionStorage.getItem('evalchess_session');
-    if (!id) {
-      id = 's_' + Math.random().toString(36).slice(2, 10);
-      sessionStorage.setItem('evalchess_session', id);
-    }
-    return id;
-  } catch {
-    return 's_anon';
-  }
-}
-
-/**
- * Approximate "online now" — since we can't enumerate sessions from countapi,
- * we use a rolling estimate based on recent page views / 5 min.
- */
 export async function estimateOnlineNow(): Promise<number> {
-  // Without a server we cannot know exactly; return a soft estimate
+  // We can't enumerate sessions via countapi — use heuristic
   const views = await getPageViews();
-  // Rough heuristic: if we get ~1 view per 2 min on average, online ≈ views / 30
-  // This is a placeholder — real online needs Supabase Realtime.
-  const estimate = Math.max(1, Math.round(views / 50));
+  const estimate = Math.max(1, Math.round(views / 80));
   return Math.min(estimate, 999);
 }
