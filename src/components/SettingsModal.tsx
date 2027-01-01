@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { measureServerPing, type WsStatus } from '../lib/ws';
+import type { WsStatus } from '../lib/ws';
 import { BOT_DIFFICULTY_LIST, BOT_PRESETS, type EloRecord } from '../lib/elo';
 import SvgIcon from './SvgIcon';
 import type { IconName } from '../lib/icons';
@@ -8,9 +8,7 @@ import type { BotDifficulty, SidePreference, ThemeMode } from '../lib/types';
 interface SettingsModalProps {
   onClose: () => void;
   wsStatus: WsStatus;
-  wsUrl: string;
-  onConnectServer: (url: string) => void;
-  onResetServer: () => void;
+  onReconnectServer: () => void;
   profile: { name: string; color: string };
   eloRecord: EloRecord;
   onSaveNickname: (name: string) => void;
@@ -48,9 +46,7 @@ const SIDE_OPTIONS: { value: SidePreference; icon: IconName; label: string }[] =
 export default function SettingsModal({
   onClose,
   wsStatus,
-  wsUrl,
-  onConnectServer,
-  onResetServer,
+  onReconnectServer,
   profile,
   eloRecord,
   onSaveNickname,
@@ -65,32 +61,11 @@ export default function SettingsModal({
   botDifficulty,
   onChangeBotDifficulty,
 }: SettingsModalProps) {
-  const [urlInput, setUrlInput] = useState(wsUrl);
   const [nickInput, setNickInput] = useState(profile.name);
-  const [pingResult, setPingResult] = useState<string | null>(null);
-  const [pinging, setPinging] = useState(false);
-
-  useEffect(() => {
-    setUrlInput(wsUrl);
-  }, [wsUrl]);
 
   useEffect(() => {
     setNickInput(profile.name);
   }, [profile.name]);
-
-  const handleTestPing = async () => {
-    const target = urlInput.trim();
-    if (!target) return;
-    setPinging(true);
-    setPingResult(null);
-    const res = await measureServerPing(target);
-    setPinging(false);
-    if (res.ok && res.ms !== null) {
-      setPingResult(`Ответ: ${res.ms} мс${res.connections !== null ? ` · онлайн: ${res.connections}` : ''}`);
-    } else {
-      setPingResult('Сервер не ответил (проверьте адрес или подождите пробуждения)');
-    }
-  };
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -105,11 +80,11 @@ export default function SettingsModal({
         </div>
 
         <div className="modal__body">
-          {/* Server section */}
+          {/* Protected built-in cloud server (always pre-filled, hidden & non-copyable) */}
           <div className="settings-section">
             <div className="settings-section__head">
               <span className="settings-section__title">
-                <SvgIcon name="globe" size={16} /> Сервер синхронизации
+                <SvgIcon name="globe" size={16} /> Сервер авторизации
               </span>
               <span className={`settings-status settings-status--${wsStatus}`}>
                 <span className={`conn-dot conn-dot--${wsStatus}`} />
@@ -117,64 +92,32 @@ export default function SettingsModal({
               </span>
             </div>
 
-            <label>Адрес сервера (Cloudflare Workers / Render / локальный)</label>
-            <input
-              value={urlInput}
-              onChange={e => setUrlInput(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && onConnectServer(urlInput)}
-              placeholder="wss://evalchess-ws.ваш-аккаунт.workers.dev/ws"
-            />
-
-            <div className="settings-presets">
-              <button
-                type="button"
-                className="btn btn--sm btn--secondary"
-                onClick={() => setUrlInput('wss://evalchess.onrender.com/ws')}
-              >
-                Render
-              </button>
-              <button
-                type="button"
-                className="btn btn--sm btn--secondary"
-                onClick={() => setUrlInput('ws://localhost:3001/ws')}
-              >
-                Локальный
-              </button>
-              <button
-                type="button"
-                className="btn btn--sm btn--secondary"
-                onClick={handleTestPing}
-                disabled={pinging || !urlInput.trim()}
-              >
-                {pinging ? 'Проверка…' : 'Проверить пинг'}
-              </button>
+            <div
+              className="protected-server-field"
+              aria-label="Защищённый сервер авторизации подключён автоматически"
+              onCopy={e => e.preventDefault()}
+              onCut={e => e.preventDefault()}
+              onContextMenu={e => e.preventDefault()}
+            >
+              <SvgIcon name="lock" size={16} />
+              <span className="protected-server-field__mask" aria-hidden="true">
+                ••••••••••••••••••••••••••••
+              </span>
+              <span className="protected-server-field__tag">Защищён</span>
             </div>
-
-            {pingResult && <div className="settings-ping">{pingResult}</div>}
 
             <div className="settings-actions">
               <button
                 type="button"
-                className="btn btn--sm btn--primary"
-                onClick={() => onConnectServer(urlInput)}
-              >
-                Сохранить и подключиться
-              </button>
-              <button
-                type="button"
                 className="btn btn--sm btn--secondary"
-                onClick={() => {
-                  onResetServer();
-                  setPingResult(null);
-                }}
+                onClick={onReconnectServer}
               >
-                По умолчанию
+                Переподключиться
               </button>
             </div>
 
             <p className="modal__hint">
-              Можно вставлять адрес Cloudflare Workers как с <code>https://</code>, так и с{' '}
-              <code>wss://</code> — путь <code>/ws</code> добавится автоматически.
+              Облачный сервер авторизации и синхронизации настроен автоматически и скрыт для безопасности.
             </p>
           </div>
 

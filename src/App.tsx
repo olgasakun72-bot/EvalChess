@@ -15,8 +15,8 @@ import Trainer from './components/Trainer';
 import TeamManager from './components/TeamManager';
 import ReplayModal from './components/ReplayModal';
 import SvgIcon from './components/SvgIcon';
-import { chooseBotMoveAsync, evaluatePositionWithBestMove } from './lib/stockfish';
-import { evaluatePlayedMove } from './lib/evaluation';
+import { chooseBotMoveAsync, evaluatePositionAsync, evaluatePositionWithBestMove } from './lib/stockfish';
+import { evaluatePlayedMove, evaluatePlayedMoveAsync } from './lib/evaluation';
 import {
   BOT_DIFFICULTY_LIST,
   BOT_PRESETS,
@@ -29,8 +29,8 @@ import {
 } from './lib/elo';
 import { recordPageView, recordTodayVisit } from './lib/counter';
 import {
-  buildInviteLink, setRoomInUrl, connectWs, disconnectWs, isWsConnected,
-  onWsMessage, onWsStatus, sendWs, setWsUrl, clearWsUrl, getWsUrl,
+  buildInviteLink, setRoomInUrl, connectWs, reconnectWsNow, disconnectWs, isWsConnected,
+  onWsMessage, onWsStatus, sendWs,
   type WsResponse, type WsStatus,
 } from './lib/ws';
 import type { IconName } from './lib/icons';
@@ -47,10 +47,8 @@ const PROFILE_KEY = 'evalchess_profile';
 const ACTIVE_ROOM_KEY = 'evalchess_active_room';
 const PREFS_KEY = 'evalchess_prefs';
 
-/** Human-like random bot thinking delay: 7 to 12 seconds */
-function randomBotDelayMs(): number {
-  return 7000 + Math.floor(Math.random() * 5001);
-}
+/** Snappy 1-second bot response delay */
+const BOT_MOVE_DELAY_MS = 1000;
 
 interface AppPrefs {
   showCoordinates: boolean;
@@ -303,7 +301,6 @@ function AppInner() {
   const [incomingDrawOffer, setIncomingDrawOffer] = useState<{ fromSide: PieceColor; fromName: string } | null>(null);
   const [drawOfferedByMe, setDrawOfferedByMe] = useState(false);
   const [botThinking, setBotThinking] = useState(false);
-  const [wsUrlInput, setWsUrlInput] = useState(() => getWsUrl() || '');
   const [rightTab, setRightTab] = useState<'moves' | 'chat'>('moves');
   const [reviewIndex, setReviewIndex] = useState(-1);
   const [archives, setArchives] = useState<ArchivedGame[]>(loadArchives);
@@ -484,8 +481,7 @@ function AppInner() {
       }
     });
 
-    const url = getWsUrl();
-    if (url) connectWs(url).catch(() => { /* status indicator in top bar */ });
+    connectWs().catch(() => { /* quiet status dot — no noisy alerts */ });
 
     return () => {
       offMsg();
@@ -495,8 +491,7 @@ function AppInner() {
   }, [handleServerMessage]);
 
   // -------------------------------------------------------------------------
-  // Deferred non-blocking per-move analysis:
-  // Keeps piece glide animations silky 60fps by running engine AFTER first paint!
+  // Off-thread Web Worker move analysis (0ms main-thread lag on mobile & desktop!)
   // -------------------------------------------------------------------------
   useEffect(() => {
     const raw = effectiveRoom?.moves || [];
@@ -508,7 +503,7 @@ function AppInner() {
 
     const cache = moveAnalysisCacheRef.current;
 
-    // Immediately show cached moves + bare SAN for the newly played move so UI & animation paint in <2ms
+    // Immediately show cached moves + bare SAN so piece glide & move list update in <1ms
     const quick: MoveRecord[] = raw.map((m, i) => {
       const key = `${rId}:${i}:${m.from}${m.to}:${m.san}`;
       const cached = cache.get(key);
@@ -531,13 +526,12 @@ function AppInner() {
     if (!needsWork) return;
 
     let cancelled = false;
-    // Wait 55ms so the 300ms Web Animation piece glide is already smoothly running on the GPU!
-    const timer = setTimeout(() => {
-      if (cancelled) return;
-      const full: MoveRecord[] = [];
+    (async () => {
+      const full: MoveRecord[] = [...quick];
       const replay = new Chess();
 
       for (let i = 0; i < raw.length; i++) {
+        if (cancelled) return;
         const m = raw[i];
         const fenBefore = replay.fen();
         const cacheKey = `${rId}:${i}:${m.from}${m.to}:${m.san}`;
@@ -548,14 +542,14 @@ function AppInner() {
 
         const cached = cache.get(cacheKey);
         if (cached) {
-          full.push(cached);
+          full[i] = cached;
           continue;
         }
 
-        let record: MoveRecord;
         if (mv) {
-          const ev = evaluatePlayedMove(fenBefore, m.from, m.to, mv.promotion);
-          record = {
+          const ev = await evaluatePlayedMoveAsync(fenBefore, m.from, m.to, mv.promotion);
+          if (cancelled) return;
+          const record: MoveRecord = {
             san: m.san,
             from: m.from,
             to: m.to,
@@ -567,25 +561,22 @@ function AppInner() {
             cpLoss: ev.cpLoss,
             classification: ev.classification,
           };
-        } else {
-          record = quick[i];
+          if (cache.size > 500) cache.clear();
+          cache.set(cacheKey, record);
+          full[i] = record;
         }
-        if (cache.size > 500) cache.clear();
-        cache.set(cacheKey, record);
-        full.push(record);
       }
 
       if (!cancelled) setAnalyzedMoves(full);
-    }, 55);
+    })();
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
   }, [effectiveRoom?.roomId, effectiveRoom?.moves]);
 
   // -------------------------------------------------------------------------
-  // Live evaluation (advantage bar ONLY — also responds to Ctrl calculation!)
+  // Live evaluation (advantage bar ONLY — runs off-thread & reuses analyzed move eval!)
   // -------------------------------------------------------------------------
   const displayedFen = useMemo(() => {
     if (!effectiveRoom) return new Chess().fen();
@@ -603,30 +594,65 @@ function AppInner() {
 
   const evalTargetFen = calcPreviewFen || displayedFen;
 
+  // Reuse already-analyzed latest move eval instantly when viewing live position (0 duplicate work!)
+  const reusedLiveEval = useMemo(() => {
+    if (calcPreviewFen || reviewIndex >= 0 || analyzedMoves.length === 0) return null;
+    const last = analyzedMoves[analyzedMoves.length - 1];
+    if (typeof last.evaluation !== 'number') return null;
+    const mate = Math.abs(last.evaluation) >= 9800
+      ? (last.evaluation >= 0
+        ? Math.max(1, Math.ceil((10000 - Math.abs(last.evaluation)) / 2))
+        : -Math.max(1, Math.ceil((10000 - Math.abs(last.evaluation)) / 2)))
+      : null;
+    return {
+      score: last.evaluation,
+      bestMove: last.bestMove || '',
+      bestMoveSan: last.bestMoveSan || '',
+      depth: 2,
+      mate,
+    };
+  }, [calcPreviewFen, reviewIndex, analyzedMoves]);
+
   useEffect(() => {
+    if (reusedLiveEval) {
+      setEvalState(reusedLiveEval);
+      return;
+    }
     let cancelled = false;
-    const timer = setTimeout(() => {
+    evaluatePositionAsync(evalTargetFen, 2).then(result => {
       if (cancelled) return;
-      try {
-        const result = evaluatePositionWithBestMove(evalTargetFen, 2);
-        if (!cancelled) {
-          setEvalState({
-            score: result.score,
-            bestMove: result.bestMove || '',
-            bestMoveSan: result.bestMoveSan || '',
-            depth: result.depth,
-            mate: result.mate,
-          });
-        }
-      } catch { /* */ }
-    }, 45);
+      setEvalState({
+        score: result.score,
+        bestMove: result.bestMove || '',
+        bestMoveSan: result.bestMoveSan || '',
+        depth: result.depth,
+        mate: result.mate,
+      });
+    }).catch(() => { /* */ });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [evalTargetFen]);
+  }, [evalTargetFen, reusedLiveEval]);
 
-  // Local clock (offline mode only; server owns online clocks)
+  // Smooth 1s visual clock tick for ONLINE games (snaps to exact authoritative server timers on every move/sync!)
+  useEffect(() => {
+    if (!room || room.result || room.status !== 'playing' || room.moves.length === 0) return;
+    const interval = setInterval(() => {
+      setRoom(prev => {
+        if (!prev || prev.result || prev.status !== 'playing' || prev.moves.length === 0) return prev;
+        const active = activePlayerOf(prev);
+        if (!active?.side) return prev;
+        const idx = active.side === 'w' ? 0 : 1;
+        if (prev.timers[idx] <= 0) return prev;
+        const timers = [...prev.timers];
+        timers[idx] = Math.max(0, timers[idx] - 1);
+        return { ...prev, timers };
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [room?.roomId, room?.status, room?.result, room?.moves.length]);
+
+  // Local clock (offline mode)
   useEffect(() => {
     if (!offlineRoom || offlineRoom.result || offlineRoom.status !== 'playing') return;
     const interval = setInterval(() => {
@@ -651,8 +677,7 @@ function AppInner() {
     return () => clearInterval(interval);
   }, [offlineRoom?.roomId, offlineRoom?.status, offlineRoom?.result]);
 
-  // Bot reply in ONLINE room — random human-like 7–12s delay!
-  // Keyed strictly on (roomId, fen, result, activePlayerId) so timer ticks NEVER cancel it!
+  // Bot reply in ONLINE room — snappy 1-second delay + parallel Web Worker search!
   const onlineActive = activePlayerOf(room);
   const onlineBotShouldMove = Boolean(
     room &&
@@ -672,10 +697,9 @@ function AppInner() {
     setBotThinking(true);
     const targetFen = room.fen;
     const diff: BotDifficulty = onlineActive?.botDifficulty || room.botDifficulty || prefs.botDifficulty;
-    const delayMs = randomBotDelayMs();
 
-    // Run deep Web Worker search IN PARALLEL with human 7–12s thinking delay (0ms UI lag!)
-    const waitDelay = new Promise<void>(resolve => setTimeout(resolve, delayMs));
+    // Run deep Web Worker search IN PARALLEL with crisp 1-second delay (0ms UI lag!)
+    const waitDelay = new Promise<void>(resolve => setTimeout(resolve, BOT_MOVE_DELAY_MS));
     Promise.all([chooseBotMoveAsync(targetFen, diff), waitDelay]).then(([mv]) => {
       if (cancelled) return;
       setBotThinking(false);
@@ -696,8 +720,7 @@ function AppInner() {
     };
   }, [onlineBotShouldMove, room?.roomId, room?.fen, room?.activePlayerId, room?.result, prefs.botDifficulty]);
 
-  // Bot reply in OFFLINE mode — random human-like 7–12s delay + deep background Web Worker search!
-  // Keyed strictly on (roomId, fen, result, activePlayerId) so the 1s clock tick NEVER resets it!
+  // Bot reply in OFFLINE mode — snappy 1-second delay + parallel Web Worker search!
   const offlineActive = activePlayerOf(offlineRoom);
   const offlineBotShouldMove = Boolean(
     offlineRoom &&
@@ -715,9 +738,8 @@ function AppInner() {
     setBotThinking(true);
     const targetFen = offlineRoom.fen;
     const diff: BotDifficulty = offlineActive?.botDifficulty || offlineRoom.botDifficulty || prefs.botDifficulty;
-    const delayMs = randomBotDelayMs();
 
-    const waitDelay = new Promise<void>(resolve => setTimeout(resolve, delayMs));
+    const waitDelay = new Promise<void>(resolve => setTimeout(resolve, BOT_MOVE_DELAY_MS));
     Promise.all([chooseBotMoveAsync(targetFen, diff), waitDelay]).then(([mv]) => {
       if (cancelled) return;
       setBotThinking(false);
@@ -1043,29 +1065,12 @@ function AppInner() {
     setRoomInUrl(null);
   }, []);
 
-  const handleConnectToServer = useCallback((url: string) => {
-    const trimmed = url.trim();
-    if (!trimmed) return;
-    setWsUrlInput(trimmed);
-    setWsUrl(trimmed);
+  const handleReconnectServer = useCallback(() => {
     manualLeaveRef.current = false;
-    notify('Подключаемся к серверу…');
-    connectWs(trimmed)
+    notify('Переподключаемся к серверу…');
+    reconnectWsNow()
       .then(() => notify('Сервер подключён'))
       .catch(() => notify('Не удалось подключиться к серверу', true));
-  }, [notify]);
-
-  const handleResetServer = useCallback(() => {
-    clearWsUrl();
-    disconnectWs();
-    const url = getWsUrl();
-    setWsUrlInput(url || '');
-    manualLeaveRef.current = false;
-    if (url) {
-      connectWs(url)
-        .then(() => notify('Подключено к серверу по умолчанию'))
-        .catch(() => notify('Сервер по умолчанию не ответил', true));
-    }
   }, [notify]);
 
   const handleMove = useCallback((from: string, to: string, promotion?: string): boolean => {
@@ -1078,6 +1083,11 @@ function AppInner() {
     setDrawOfferedByMe(false);
 
     if (room && isWsConnected()) {
+      // Instant optimistic local render (<1ms) + authoritative server sync!
+      const optimistic = applyOfflineMove(room, from, to, promotion);
+      if (!optimistic) return false;
+      setRoom(optimistic);
+      setArrows([]);
       return sendWs({ type: 'make_move', from, to, promotion });
     }
     if (offlineRoom) {
@@ -1901,9 +1911,7 @@ function AppInner() {
         <SettingsModal
           onClose={() => setShowSettingsModal(false)}
           wsStatus={wsStatus}
-          wsUrl={wsUrlInput}
-          onConnectServer={handleConnectToServer}
-          onResetServer={handleResetServer}
+          onReconnectServer={handleReconnectServer}
           profile={profile}
           eloRecord={eloRecord}
           onSaveNickname={handleSaveNickname}

@@ -1,6 +1,7 @@
 import { Chess } from 'chess.js';
 import {
   PIECE_VALUES,
+  dispatchWorkerEvalMove,
   evaluateCaptureSee,
   evaluateDestinationHangingLoss,
   evaluatePositionWithBestMove,
@@ -447,4 +448,20 @@ export function evaluatePlayedMove(
     bestMoveBefore: evalBefore.bestMove,
     bestMoveBeforeSan: evalBefore.bestMoveSan,
   };
+}
+
+/** Async off-thread move evaluation via Web Worker (0ms main-thread freeze on mobile & desktop!) */
+export function evaluatePlayedMoveAsync(
+  fenBefore: string,
+  from: string,
+  to: string,
+  promotion?: string,
+) {
+  return dispatchWorkerEvalMove(
+    fenBefore,
+    from,
+    to,
+    promotion,
+    () => evaluatePlayedMove(fenBefore, from, to, promotion),
+  );
 }
