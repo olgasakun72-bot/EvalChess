@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
+import SvgIcon from './SvgIcon';
 import { evaluatePositionWithBestMove } from '../lib/stockfish';
 import { calculateCpLoss, classifyMove, getBadgeColor, getBadgeLabel } from '../lib/evaluation';
 import type { MoveClassification } from '../lib/types';
@@ -113,8 +114,12 @@ export default function Trainer({ onClose }: TrainerProps) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 900 }} onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <h3 className="modal__title">🎓 Режим тренера</h3>
-          <button className="modal__close" onClick={onClose}>×</button>
+          <h3 className="modal__title">
+            <SvgIcon name="trainer" size={18} /> Режим тренера
+          </h3>
+          <button className="modal__close" onClick={onClose} aria-label="Закрыть">
+            <SvgIcon name="close" size={16} />
+          </button>
         </div>
 
         <div className="modal__body trainer-layout">
@@ -131,13 +136,13 @@ export default function Trainer({ onClose }: TrainerProps) {
                 className={`btn btn--sm ${playerColor === 'w' ? 'btn--primary' : 'btn--secondary'}`}
                 onClick={() => { setPlayerColor('w'); resetGame(); }}
               >
-                ♔ Вид за белых
+                <SvgIcon name="king-white" size={14} /> Вид за белых
               </button>
               <button
                 className={`btn btn--sm ${playerColor === 'b' ? 'btn--primary' : 'btn--secondary'}`}
                 onClick={() => { setPlayerColor('b'); resetGame(); }}
               >
-                ♚ Вид за чёрных
+                <SvgIcon name="king-black" size={14} /> Вид за чёрных
               </button>
             </div>
           </div>
@@ -172,13 +177,13 @@ export default function Trainer({ onClose }: TrainerProps) {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <button className="btn btn--sm btn--primary" onClick={showBestMoveHint}>
-                💡 Показать лучший ход
+                <SvgIcon name="analyze" size={14} /> Показать лучший ход
               </button>
               <button className="btn btn--sm btn--secondary" onClick={undoMove} disabled={moveHistory.length === 0}>
-                ↩ Отменить ход
+                <SvgIcon name="step-prev" size={14} /> Отменить ход
               </button>
               <button className="btn btn--sm btn--secondary" onClick={resetGame}>
-                🔄 Новая партия
+                <SvgIcon name="flip" size={14} /> Новая партия
               </button>
             </div>
 

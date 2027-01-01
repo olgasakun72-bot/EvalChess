@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { measureServerPing, type WsStatus } from '../lib/ws';
 import { BOT_DIFFICULTY_LIST, BOT_PRESETS, type EloRecord } from '../lib/elo';
+import SvgIcon from './SvgIcon';
+import type { IconName } from '../lib/icons';
 import type { BotDifficulty, SidePreference, ThemeMode } from '../lib/types';
 
 interface SettingsModalProps {
@@ -30,6 +32,18 @@ const STATUS_TEXT: Record<WsStatus, string> = {
   disconnected: 'Отключён',
   error: 'Нет соединения',
 };
+
+const THEME_OPTIONS: { value: ThemeMode; icon: IconName; label: string }[] = [
+  { value: 'light', icon: 'sun', label: 'Светлая' },
+  { value: 'night', icon: 'moon', label: 'Ночная' },
+  { value: 'black', icon: 'oled', label: 'Чёрная' },
+];
+
+const SIDE_OPTIONS: { value: SidePreference; icon: IconName; label: string }[] = [
+  { value: 'random', icon: 'dice', label: 'Случайно' },
+  { value: 'w', icon: 'king-white', label: 'Белые' },
+  { value: 'b', icon: 'king-black', label: 'Чёрные' },
+];
 
 export default function SettingsModal({
   onClose,
@@ -82,15 +96,21 @@ export default function SettingsModal({
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal modal--settings" onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <h3 className="modal__title">⚙ Настройки</h3>
-          <button className="modal__close" onClick={onClose}>×</button>
+          <h3 className="modal__title">
+            <SvgIcon name="settings" size={18} /> Настройки
+          </h3>
+          <button className="modal__close" onClick={onClose} aria-label="Закрыть">
+            <SvgIcon name="close" size={16} />
+          </button>
         </div>
 
         <div className="modal__body">
           {/* Server section */}
           <div className="settings-section">
             <div className="settings-section__head">
-              <span className="settings-section__title">🌐 Сервер синхронизации</span>
+              <span className="settings-section__title">
+                <SvgIcon name="globe" size={16} /> Сервер синхронизации
+              </span>
               <span className={`settings-status settings-status--${wsStatus}`}>
                 <span className={`conn-dot conn-dot--${wsStatus}`} />
                 {STATUS_TEXT[wsStatus]}
@@ -198,18 +218,14 @@ export default function SettingsModal({
 
             <label>Тема оформления</label>
             <div className="side-picker">
-              {([
-                { value: 'light', label: '☀️ Светлая' },
-                { value: 'night', label: '🌙 Ночная' },
-                { value: 'black', label: '⬛ Чёрная' },
-              ] as const).map(opt => (
+              {THEME_OPTIONS.map(opt => (
                 <button
                   key={opt.value}
                   type="button"
                   className={`side-picker__btn ${theme === opt.value ? 'side-picker__btn--active' : ''}`}
                   onClick={() => onChangeTheme(opt.value)}
                 >
-                  {opt.label}
+                  <SvgIcon name={opt.icon} size={15} /> {opt.label}
                 </button>
               ))}
             </div>
@@ -233,41 +249,38 @@ export default function SettingsModal({
               })}
             </div>
 
-            <label>Сторона по умолчанию при новой партии</label>
+            <label>Сторона по умолчанию</label>
             <div className="side-picker">
-              {([
-                { value: 'random', label: '🎲 Случайно' },
-                { value: 'w', label: '♔ Белые' },
-                { value: 'b', label: '♚ Чёрные' },
-              ] as const).map(opt => (
+              {SIDE_OPTIONS.map(opt => (
                 <button
                   key={opt.value}
                   type="button"
                   className={`side-picker__btn ${defaultSide === opt.value ? 'side-picker__btn--active' : ''}`}
                   onClick={() => onChangeDefaultSide(opt.value)}
                 >
-                  {opt.label}
+                  <SvgIcon name={opt.icon} size={15} /> {opt.label}
                 </button>
               ))}
             </div>
 
-            <label className="settings-toggle">
-              <input
-                type="checkbox"
-                checked={animations}
-                onChange={e => onToggleAnimations(e.target.checked)}
-              />
-              <span>Плавные анимации ходов</span>
-            </label>
-
-            <label className="settings-toggle">
-              <input
-                type="checkbox"
-                checked={showCoordinates}
-                onChange={e => onToggleCoordinates(e.target.checked)}
-              />
-              <span>Показывать координаты на доске (a–h, 1–8)</span>
-            </label>
+            <div className="settings-toggles">
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  checked={showCoordinates}
+                  onChange={e => onToggleCoordinates(e.target.checked)}
+                />
+                <span>Показывать координаты (a–h, 1–8)</span>
+              </label>
+              <label className="settings-toggle">
+                <input
+                  type="checkbox"
+                  checked={animations}
+                  onChange={e => onToggleAnimations(e.target.checked)}
+                />
+                <span>Плавные анимации ходов и взятий</span>
+              </label>
+            </div>
           </div>
         </div>
 

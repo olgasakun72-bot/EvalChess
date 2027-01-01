@@ -3,11 +3,12 @@ import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import EvalSection from './EvalSection';
 import MovesList from './MovesList';
+import SvgIcon from './SvgIcon';
 import { evaluatePositionWithBestMove } from '../lib/stockfish';
 import {
   evaluatePlayedMove,
   getBadgeColor,
-  getBadgeIcon,
+  getBadgeIconUrl,
   getBadgeLabel,
 } from '../lib/evaluation';
 import { formatEloDelta } from '../lib/elo';
@@ -37,7 +38,8 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
   const [ply, setPly] = useState(0);
   const [flipped, setFlipped] = useState(false);
 
-  // Strictly-legal full game analysis computed once when opening a game from History
+  // Instant analysis: reuse already-analyzed MoveRecords stored on ArchivedGame.moves,
+  // only running engine evaluation for any un-analyzed moves (e.g. legacy PGN-only archives).
   const { steps, initialEval } = useMemo(() => {
     const list: AnalyzedStep[] = [];
     const startChess = new Chess();
@@ -45,11 +47,17 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
 
     try {
       const chess = new Chess();
-      const rawMoves: { from: string; to: string; promotion?: string; san?: string }[] = [];
+      const rawMoves: {
+        from: string;
+        to: string;
+        promotion?: string;
+        san?: string;
+        cached?: MoveRecord;
+      }[] = [];
 
       if (game.moves && game.moves.length > 0) {
         for (const m of game.moves) {
-          rawMoves.push({ from: m.from, to: m.to, san: m.san });
+          rawMoves.push({ from: m.from, to: m.to, san: m.san, cached: m });
         }
       } else if (game.pgn) {
         const tmp = new Chess();
@@ -72,21 +80,48 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
         }
         if (!mv) break;
 
-        const analyzed = evaluatePlayedMove(fenBefore, mv.from, mv.to, mv.promotion);
-        list.push({
-          fenBefore,
-          fenAfter: chess.fen(),
-          from: mv.from,
-          to: mv.to,
-          san: mv.san,
-          color: mv.color,
-          classification: analyzed.classification,
-          cpLoss: analyzed.cpLoss,
-          evalAfterWhite: analyzed.evalAfterWhite,
-          mateAfter: analyzed.mateAfter,
-          bestMoveBefore: analyzed.bestMoveBefore,
-          bestMoveBeforeSan: analyzed.bestMoveBeforeSan,
-        });
+        const c = item.cached;
+        if (
+          c &&
+          c.classification &&
+          typeof c.evaluation === 'number' &&
+          typeof c.cpLoss === 'number' &&
+          c.bestMove
+        ) {
+          const mateAfter = Math.abs(c.evaluation) >= 9800
+            ? (c.evaluation >= 0 ? 1 : -1)
+            : null;
+          list.push({
+            fenBefore,
+            fenAfter: chess.fen(),
+            from: mv.from,
+            to: mv.to,
+            san: mv.san,
+            color: mv.color,
+            classification: c.classification,
+            cpLoss: c.cpLoss,
+            evalAfterWhite: c.evaluation,
+            mateAfter,
+            bestMoveBefore: c.bestMove,
+            bestMoveBeforeSan: c.bestMoveSan || c.bestMove,
+          });
+        } else {
+          const analyzed = evaluatePlayedMove(fenBefore, mv.from, mv.to, mv.promotion);
+          list.push({
+            fenBefore,
+            fenAfter: chess.fen(),
+            from: mv.from,
+            to: mv.to,
+            san: mv.san,
+            color: mv.color,
+            classification: analyzed.classification,
+            cpLoss: analyzed.cpLoss,
+            evalAfterWhite: analyzed.evalAfterWhite,
+            mateAfter: analyzed.mateAfter,
+            bestMoveBefore: analyzed.bestMoveBefore,
+            bestMoveBeforeSan: analyzed.bestMoveBeforeSan,
+          });
+        }
       }
     } catch { /* fallback to empty */ }
 
@@ -190,7 +225,9 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
       <div className="modal modal--replay" onClick={e => e.stopPropagation()}>
         <div className="modal__header">
           <div>
-            <h3 className="modal__title">📜 Разбор партии — {game.players.join(' vs ')}</h3>
+            <h3 className="modal__title">
+              <SvgIcon name="history" size={19} /> Разбор партии — {game.players.join(' vs ')}
+            </h3>
             <div className="replay-subtitle">
               <span>{game.date}</span>
               <span>· {game.mode === '2v2' ? '2×2' : '1×1'}</span>
@@ -201,7 +238,9 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
               )}
             </div>
           </div>
-          <button className="modal__close" onClick={onClose}>×</button>
+          <button className="modal__close" onClick={onClose} aria-label="Закрыть">
+            <SvgIcon name="close" size={16} />
+          </button>
         </div>
 
         <div className="modal__body replay-layout">
@@ -217,12 +256,22 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
             />
 
             <div className="replay-controls">
-              <button className="replay-btn" onClick={() => setPly(0)} disabled={ply === 0} title="В начало (Home)">⏮</button>
-              <button className="replay-btn" onClick={() => setPly(p => Math.max(0, p - 1))} disabled={ply === 0} title="Назад (←)">◀</button>
+              <button className="replay-btn" onClick={() => setPly(0)} disabled={ply === 0} title="В начало (Home)">
+                <SvgIcon name="step-first" size={16} />
+              </button>
+              <button className="replay-btn" onClick={() => setPly(p => Math.max(0, p - 1))} disabled={ply === 0} title="Назад (←)">
+                <SvgIcon name="step-prev" size={16} />
+              </button>
               <span className="replay-move-number">{ply} / {steps.length}</span>
-              <button className="replay-btn" onClick={() => setPly(p => Math.min(steps.length, p + 1))} disabled={ply >= steps.length} title="Вперёд (→)">▶</button>
-              <button className="replay-btn" onClick={() => setPly(steps.length)} disabled={ply >= steps.length} title="В конец (End)">⏭</button>
-              <button className="replay-btn" onClick={() => setFlipped(f => !f)} title="Перевернуть доску">⇅</button>
+              <button className="replay-btn" onClick={() => setPly(p => Math.min(steps.length, p + 1))} disabled={ply >= steps.length} title="Вперёд (→)">
+                <SvgIcon name="step-next" size={16} />
+              </button>
+              <button className="replay-btn" onClick={() => setPly(steps.length)} disabled={ply >= steps.length} title="В конец (End)">
+                <SvgIcon name="step-last" size={16} />
+              </button>
+              <button className="replay-btn" onClick={() => setFlipped(f => !f)} title="Перевернуть доску">
+                <SvgIcon name="flip" size={16} />
+              </button>
             </div>
           </div>
 
@@ -239,14 +288,19 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
                   <span className="replay-move-card__played">
                     Ход {Math.floor((ply - 1) / 2) + 1}{currentStep.color === 'w' ? '.' : '…'} <strong>{currentStep.san}</strong>
                   </span>
-                  {currentStep.classification && (
-                    <span
-                      className="replay-move-card__badge"
-                      style={{ background: getBadgeColor(currentStep.classification) }}
-                    >
-                      {getBadgeIcon(currentStep.classification)} {getBadgeLabel(currentStep.classification)}
-                    </span>
-                  )}
+                  {currentStep.classification && (() => {
+                    const iconUrl = getBadgeIconUrl(currentStep.classification);
+                    return (
+                      <span
+                        className="replay-move-card__badge"
+                        style={{ background: getBadgeColor(currentStep.classification) }}
+                        title={getBadgeLabel(currentStep.classification)}
+                      >
+                        {iconUrl && <img src={iconUrl} alt="" className="replay-badge-svg" draggable={false} />}
+                        <span>{getBadgeLabel(currentStep.classification)}</span>
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="replay-move-card__meta">
                   <span>
@@ -281,18 +335,21 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
                 </div>
               ))}
               <div className="replay-summary__badges">
-                {(['brilliant', 'great', 'best', 'good', 'foresight', 'blunder'] as const).map(key =>
-                  summary[key] > 0 ? (
+                {(['brilliant', 'great', 'best', 'good', 'foresight', 'mistake', 'blunder'] as const).map(key => {
+                  if (summary[key] <= 0) return null;
+                  const iconUrl = getBadgeIconUrl(key);
+                  return (
                     <span
                       key={key}
                       className="replay-summary__pill"
                       style={{ background: getBadgeColor(key) }}
                       title={getBadgeLabel(key)}
                     >
-                      {getBadgeIcon(key)} {summary[key]}
+                      {iconUrl && <img src={iconUrl} alt="" className="replay-badge-svg" draggable={false} />}
+                      <span>{summary[key]}</span>
                     </span>
-                  ) : null
-                )}
+                  );
+                })}
               </div>
             </div>
           </div>

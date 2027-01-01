@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { BOT_DIFFICULTY_LIST, BOT_PRESETS } from '../lib/elo';
+import SvgIcon from './SvgIcon';
+import type { IconName } from '../lib/icons';
 import type { BotDifficulty, GameMode, SidePreference } from '../lib/types';
 
 interface CreateRoomModalProps {
@@ -16,10 +18,10 @@ interface CreateRoomModalProps {
   defaultBotDifficulty?: BotDifficulty;
 }
 
-const SIDE_OPTIONS: { value: SidePreference; label: string; desc: string }[] = [
-  { value: 'random', label: '🎲 Случайно', desc: 'Стороны выбираются случайно' },
-  { value: 'w', label: '♔ Белые', desc: 'Вы ходите первым' },
-  { value: 'b', label: '♚ Чёрные', desc: 'Соперник получает белые' },
+const SIDE_OPTIONS: { value: SidePreference; icon: IconName; label: string; desc: string }[] = [
+  { value: 'random', icon: 'dice', label: 'Случайно', desc: 'Стороны выбираются случайно' },
+  { value: 'w', icon: 'king-white', label: 'Белые', desc: 'Вы ходите первым' },
+  { value: 'b', icon: 'king-black', label: 'Чёрные', desc: 'Соперник получает белые' },
 ];
 
 export default function CreateRoomModal({
@@ -40,8 +42,12 @@ export default function CreateRoomModal({
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <h3 className="modal__title">Создать новую партию</h3>
-          <button className="modal__close" onClick={onClose}>×</button>
+          <h3 className="modal__title">
+            <SvgIcon name="swords" size={18} /> Создать новую партию
+          </h3>
+          <button className="modal__close" onClick={onClose} aria-label="Закрыть">
+            <SvgIcon name="close" size={16} />
+          </button>
         </div>
         <div className="modal__body">
           <label>Ваш ник (временный аккаунт по IP)</label>
@@ -74,14 +80,14 @@ export default function CreateRoomModal({
                   className={`side-picker__btn ${opponent === 'friend' ? 'side-picker__btn--active' : ''}`}
                   onClick={() => setOpponent('friend')}
                 >
-                  👥 Друг по ссылке
+                  <SvgIcon name="users" size={15} /> Друг по ссылке
                 </button>
                 <button
                   type="button"
                   className={`side-picker__btn ${opponent === 'bot' ? 'side-picker__btn--active' : ''}`}
                   onClick={() => setOpponent('bot')}
                 >
-                  🤖 Против бота
+                  <SvgIcon name="bot" size={15} /> Против бота
                 </button>
               </div>
             </>
@@ -120,7 +126,7 @@ export default function CreateRoomModal({
                 onClick={() => setPreferredSide(opt.value)}
                 title={opt.desc}
               >
-                {opt.label}
+                <SvgIcon name={opt.icon} size={15} /> {opt.label}
               </button>
             ))}
           </div>
@@ -135,7 +141,7 @@ export default function CreateRoomModal({
 
           <p className="modal__hint">
             {opponent === 'bot' && mode === '1v1'
-              ? `Партия сразу начнётся против бота «${BOT_PRESETS[botDifficulty].label}» (${BOT_PRESETS[botDifficulty].elo} ELO). По итогам партии ваш ELO пересчитается автоматически.`
+              ? `Партия сразу начнётся против бота «${BOT_PRESETS[botDifficulty].label}» (${BOT_PRESETS[botDifficulty].elo} ELO). Бот обдумывает ходы 7–12 сек, как живой соперник.`
               : preferredSide === 'random'
                 ? 'При создании стороны распределяются случайно (50/50), а соперник автоматически получит противоположный цвет.'
                 : 'После создания вы получите новую ссылку. Пока соперник не зайдёт, в карточке будет «Ожидаем соперника».'}

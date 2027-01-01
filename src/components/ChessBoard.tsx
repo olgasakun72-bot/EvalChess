@@ -1,8 +1,16 @@
-import { useState, useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
-import type { Chess, Square as ChessJsSquare } from 'chess.js';
+import {
+  useState,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
+import { Chess, type Square as ChessJsSquare } from 'chess.js';
 import PieceSvg from './PieceSvg';
-import { getBadgeColor, getBadgeIcon, getBadgeLabel } from '../lib/evaluation';
-import type { Arrow, MoveClassification, PieceType } from '../lib/types';
+import SvgIcon from './SvgIcon';
+import { getBadgeColor, getBadgeIconUrl, getBadgeLabel } from '../lib/evaluation';
+import type { Arrow, MoveClassification, PieceColor, PieceType } from '../lib/types';
 
 interface ChessBoardProps {
   game: Chess;
@@ -16,6 +24,10 @@ interface ChessBoardProps {
   moveBadge?: { sq: string; classification: MoveClassification } | null;
   coordinates?: boolean;
   animations?: boolean;
+  /** Enables Ctrl + Left-Click temporary calculation sandbox */
+  allowCalcMode?: boolean;
+  /** Called with temporary FEN during Ctrl calculation, or null when Ctrl is released */
+  onPreviewFenChange?: (fen: string | null) => void;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -35,21 +47,32 @@ function arrowMarker(id: string, color: string) {
   );
 }
 
-interface PieceGlide {
-  dx: number;
-  dy: number;
+interface PieceInfo {
+  color: PieceColor;
+  type: PieceType;
+}
+
+interface GlideItem {
+  id: string;
+  toSq: string;
+  fromCol: number;
+  fromRow: number;
+  toCol: number;
+  toRow: number;
+  color: PieceColor;
+  type: PieceType;
   seq: number;
 }
 
 interface CaptureFx {
   sq: string;
-  color: 'w' | 'b';
+  color: PieceColor;
   type: PieceType;
   seq: number;
 }
 
-function snapshotPieces(game: Chess): Map<string, { color: 'w' | 'b'; type: PieceType }> {
-  const map = new Map<string, { color: 'w' | 'b'; type: PieceType }>();
+function snapshotPieces(game: Chess): Map<string, PieceInfo> {
+  const map = new Map<string, PieceInfo>();
   const b = game.board();
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
@@ -60,31 +83,185 @@ function snapshotPieces(game: Chess): Map<string, { color: 'w' | 'b'; type: Piec
   return map;
 }
 
+/**
+ * GPU-composited floating piece glider rendered on top of the board via Web Animations API.
+ * Smooth 60fps flight that never clips behind neighboring squares and never glitches.
+ */
+function GlideActor({ item, onDone }: { item: GlideItem; onDone: (seq: number) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const dxPct = (item.fromCol - item.toCol) * 100;
+    const dyPct = (item.fromRow - item.toRow) * 100;
+
+    if (typeof el.animate === 'function') {
+      const anim = el.animate(
+        [
+          { transform: `translate3d(${dxPct}%, ${dyPct}%, 0) scale(1.03)` },
+          {
+            transform: `translate3d(${dxPct * 0.44}%, ${dyPct * 0.44 - 5}%, 0) scale(1.1)`,
+            offset: 0.46,
+          },
+          { transform: 'translate3d(0%, 0%, 0) scale(1)' },
+        ],
+        {
+          duration: 300,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'forwards',
+        },
+      );
+      anim.onfinish = () => onDone(item.seq);
+      return () => {
+        anim.cancel();
+      };
+    }
+    const timer = setTimeout(() => onDone(item.seq), 310);
+    return () => clearTimeout(timer);
+  }, [item, onDone]);
+
+  return (
+    <div
+      ref={ref}
+      className="piece-glide-actor"
+      style={{
+        left: `${item.toCol * 12.5}%`,
+        top: `${item.toRow * 12.5}%`,
+      }}
+    >
+      <PieceSvg color={item.color} type={item.type} className="square__piece" />
+    </div>
+  );
+}
+
 export default function ChessBoard({
-  game, onMove, disabled = false, arrows = [], onArrowDraw,
-  playerColor = 'w', lastMove, moveBadge, coordinates = true, animations = true,
+  game,
+  onMove,
+  disabled = false,
+  arrows = [],
+  onArrowDraw,
+  playerColor = 'w',
+  lastMove,
+  moveBadge,
+  coordinates = true,
+  animations = true,
+  allowCalcMode = false,
+  onPreviewFenChange,
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
-  const [dragPiece, setDragPiece] = useState<{ sq: string; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
+  const [dragPiece, setDragPiece] = useState<{
+    sq: string;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    active: boolean;
+  } | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [arrowStart, setArrowStart] = useState<string | null>(null);
   const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
-  const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string } | null>(null);
-  const [glides, setGlides] = useState<Record<string, PieceGlide>>({});
+  const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string; isCalc?: boolean } | null>(null);
+
+  // ---- Ctrl + LMB interactive calculation sandbox ----
+  const [ctrlHeld, setCtrlHeld] = useState(false);
+  const [calcFen, setCalcFen] = useState<string | null>(null);
+  const [calcLastMove, setCalcLastMove] = useState<{ from: string; to: string } | null>(null);
+  const [calcLine, setCalcLine] = useState<string[]>([]);
+
+  // ---- Smooth Web Animations glide + capture fx ----
+  const [glideItems, setGlideItems] = useState<GlideItem[]>([]);
   const [captureFx, setCaptureFx] = useState<CaptureFx | null>(null);
+
   const boardRef = useRef<HTMLDivElement>(null);
   const suppressClickRef = useRef(false);
   const lastDragMoveRef = useRef<{ from: string; to: string; at: number } | null>(null);
-  const prevFenRef = useRef<string>(game.fen());
-  const prevPiecesRef = useRef<Map<string, { color: 'w' | 'b'; type: PieceType }>>(snapshotPieces(game));
   const animSeqRef = useRef(0);
-  const flipped = playerColor === 'b';
-  const currentFen = game.fen();
 
-  const board = game.board();
-  const turn = game.turn();
-  const inCheck = game.inCheck();
+  const flipped = playerColor === 'b';
+  const liveFen = game.fen();
+  const isCalcMode = allowCalcMode && ctrlHeld;
+
+  // Displayed position: temporary Ctrl variation while holding Ctrl, else live game
+  const displayGame = useMemo(() => {
+    if (isCalcMode && calcFen) {
+      try { return new Chess(calcFen); } catch { /* fallback */ }
+    }
+    return game;
+  }, [isCalcMode, calcFen, game]);
+
+  const currentFen = displayGame.fen();
+  const effectiveLastMove = isCalcMode && calcLastMove ? calcLastMove : lastMove;
+
+  const prevFenRef = useRef<string>(currentFen);
+  const prevPiecesRef = useRef<Map<string, PieceInfo>>(snapshotPieces(displayGame));
+
+  // Notify parent when Ctrl preview FEN changes so Eval Bar reflects calculated line
+  useEffect(() => {
+    if (!onPreviewFenChange) return;
+    onPreviewFenChange(isCalcMode && calcFen ? calcFen : null);
+  }, [isCalcMode, calcFen, onPreviewFenChange]);
+
+  // Global Ctrl press / release listeners: releasing Ctrl ALWAYS snaps back to real game
+  useEffect(() => {
+    if (!allowCalcMode) {
+      setCtrlHeld(false);
+      setCalcFen(null);
+      setCalcLastMove(null);
+      setCalcLine([]);
+      return;
+    }
+
+    const resetCalc = () => {
+      setCtrlHeld(false);
+      setCalcFen(null);
+      setCalcLastMove(null);
+      setCalcLine([]);
+      setSelected(null);
+      setLegalMoves([]);
+      setPendingPromotion(null);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Control' && !e.repeat) {
+        setCtrlHeld(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Control') {
+        resetCalc();
+      }
+    };
+    const onBlur = () => resetCalc();
+    const onVisChange = () => {
+      if (document.hidden) resetCalc();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [allowCalcMode]);
+
+  // If live game changes while not holding Ctrl, ensure stale calc state is cleared
+  useEffect(() => {
+    if (!ctrlHeld) {
+      setCalcFen(null);
+      setCalcLastMove(null);
+      setCalcLine([]);
+    }
+  }, [liveFen, ctrlHeld]);
+
+  const board = displayGame.board();
+  const turn = displayGame.turn();
+  const inCheck = displayGame.inCheck();
   let kingSquare: string | null = null;
   if (inCheck) {
     outer: for (let r = 0; r < 8; r++) {
@@ -99,17 +276,17 @@ export default function ChessBoard({
   }
 
   const coordToSq = (row: number, col: number) => FILES[col] + RANKS[row];
-  const sqToVisualCoord = (sq: string) => {
+  const sqToVisualCoord = useCallback((sq: string) => {
     const row = RANKS.indexOf(sq[1]);
     const col = FILES.indexOf(sq[0]);
     return flipped ? { row: 7 - row, col: 7 - col } : { row, col };
-  };
+  }, [flipped]);
 
-  const getLegalMovesFrom = (sq: string): string[] => {
+  const getLegalMovesFrom = useCallback((sq: string, g: Chess = displayGame): string[] => {
     try {
-      return game.moves({ square: sq as ChessJsSquare, verbose: true }).map(m => m.to);
+      return g.moves({ square: sq as ChessJsSquare, verbose: true }).map(m => m.to);
     } catch { return []; }
-  };
+  }, [displayGame]);
 
   const getSquareFromClient = useCallback((clientX: number, clientY: number): string | null => {
     if (!boardRef.current) return null;
@@ -132,39 +309,83 @@ export default function ChessBoard({
     setMousePos(null);
   }, []);
 
-  // Clear selection whenever the board position changes (e.g. opponent move)
   useEffect(() => {
     clearSelection();
     setPendingPromotion(null);
   }, [currentFen, clearSelection]);
 
-  // Trigger smooth glide + capture burst animation when a piece moves
+  const handleGlideDone = useCallback((seq: number) => {
+    setGlideItems(curr => (curr.length > 0 && curr[0].seq === seq ? [] : curr));
+  }, []);
+
+  // Trigger guaranteed smooth 60fps overlay glide + capture burst whenever position transitions
   useLayoutEffect(() => {
     if (prevFenRef.current === currentFen) return;
     prevFenRef.current = currentFen;
     const prevPieces = prevPiecesRef.current;
-    prevPiecesRef.current = snapshotPieces(game);
+    const currPieces = snapshotPieces(displayGame);
+    prevPiecesRef.current = currPieces;
 
-    if (!animations || !lastMove?.from || !lastMove?.to) {
-      setGlides({});
+    if (!animations) {
+      setGlideItems([]);
       setCaptureFx(null);
       return;
     }
 
     const seq = ++animSeqRef.current;
-    const movedPiece = game.get(lastMove.to as ChessJsSquare);
+
+    // Resolve move transition: prefer explicit effectiveLastMove if it matches the board diff,
+    // otherwise infer single-piece displacement (e.g. stepping back in replay).
+    let moveFrom: string | null = null;
+    let moveTo: string | null = null;
+    let movedPiece: PieceInfo | undefined;
+
+    if (effectiveLastMove?.from && effectiveLastMove?.to) {
+      const prevAtFrom = prevPieces.get(effectiveLastMove.from);
+      const currAtTo = currPieces.get(effectiveLastMove.to);
+      if (prevAtFrom && currAtTo && prevAtFrom.color === currAtTo.color) {
+        moveFrom = effectiveLastMove.from;
+        moveTo = effectiveLastMove.to;
+        movedPiece = currAtTo;
+      }
+    }
+
+    // Fallback diff for reverse steps (undo / history step back) when exactly 1 piece relocated
+    if (!moveFrom || !moveTo || !movedPiece) {
+      const vanished: { sq: string; p: PieceInfo }[] = [];
+      const appeared: { sq: string; p: PieceInfo }[] = [];
+      prevPieces.forEach((p, sq) => {
+        const now = currPieces.get(sq);
+        if (!now || now.color !== p.color || now.type !== p.type) vanished.push({ sq, p });
+      });
+      currPieces.forEach((p, sq) => {
+        const before = prevPieces.get(sq);
+        if (!before || before.color !== p.color || before.type !== p.type) appeared.push({ sq, p });
+      });
+      if (vanished.length <= 2 && appeared.length <= 2) {
+        const match = appeared.find(a => vanished.some(v => v.p.color === a.p.color && v.p.type === a.p.type));
+        if (match) {
+          const src = vanished.find(v => v.p.color === match.p.color && v.p.type === match.p.type)!;
+          moveFrom = src.sq;
+          moveTo = match.sq;
+          movedPiece = match.p;
+        }
+      }
+    }
+
+    if (!moveFrom || !moveTo || !movedPiece) {
+      setGlideItems([]);
+      setCaptureFx(null);
+      return;
+    }
 
     // Detect regular capture or en-passant capture
     let nextCapture: CaptureFx | null = null;
-    const prevAtTo = prevPieces.get(lastMove.to);
-    if (prevAtTo && movedPiece && prevAtTo.color !== movedPiece.color) {
-      nextCapture = { sq: lastMove.to, color: prevAtTo.color, type: prevAtTo.type, seq };
-    } else if (
-      movedPiece?.type === 'p' &&
-      lastMove.from[0] !== lastMove.to[0] &&
-      !prevAtTo
-    ) {
-      const epSq = lastMove.to[0] + lastMove.from[1];
+    const prevAtTo = prevPieces.get(moveTo);
+    if (prevAtTo && prevAtTo.color !== movedPiece.color) {
+      nextCapture = { sq: moveTo, color: prevAtTo.color, type: prevAtTo.type, seq };
+    } else if (movedPiece.type === 'p' && moveFrom[0] !== moveTo[0] && !prevAtTo) {
+      const epSq = moveTo[0] + moveFrom[1];
       const epVictim = prevPieces.get(epSq);
       if (epVictim && epVictim.color !== movedPiece.color) {
         nextCapture = { sq: epSq, color: epVictim.color, type: epVictim.type, seq };
@@ -172,80 +393,114 @@ export default function ChessBoard({
     }
     setCaptureFx(nextCapture);
 
+    // Skip glide ONLY if the user just dropped this exact piece via drag-and-drop
     const recentDrag = lastDragMoveRef.current;
     const wasDragged = Boolean(
       recentDrag &&
-      recentDrag.from === lastMove.from &&
-      recentDrag.to === lastMove.to &&
-      Date.now() - recentDrag.at < 450
+      recentDrag.from === moveFrom &&
+      recentDrag.to === moveTo &&
+      Date.now() - recentDrag.at < 500,
     );
 
-    const prevAtFrom = prevPieces.get(lastMove.from);
-    const isGenuineForwardMove = Boolean(prevAtFrom && movedPiece && prevAtFrom.color === movedPiece.color);
-
-    if (wasDragged || !isGenuineForwardMove) {
-      if (wasDragged) lastDragMoveRef.current = null;
-      setGlides({});
-      if (!isGenuineForwardMove) setCaptureFx(null);
+    if (wasDragged) {
+      lastDragMoveRef.current = null;
+      setGlideItems([]);
     } else {
-      const fromVis = sqToVisualCoord(lastMove.from);
-      const toVis = sqToVisualCoord(lastMove.to);
-      const nextGlides: Record<string, PieceGlide> = {
-        [lastMove.to]: {
-          dx: (fromVis.col - toVis.col) * 100,
-          dy: (fromVis.row - toVis.row) * 100,
+      const fromVis = sqToVisualCoord(moveFrom);
+      const toVis = sqToVisualCoord(moveTo);
+      const items: GlideItem[] = [
+        {
+          id: `${seq}-${moveTo}`,
+          toSq: moveTo,
+          fromCol: fromVis.col,
+          fromRow: fromVis.row,
+          toCol: toVis.col,
+          toRow: toVis.row,
+          color: movedPiece.color,
+          type: movedPiece.type,
           seq,
         },
-      };
+      ];
 
-      // Animate castling rook alongside the king
-      if (movedPiece?.type === 'k') {
+      // Animate castling rook simultaneously with the king
+      if (movedPiece.type === 'k') {
         const castleMap: Record<string, [string, string]> = {
           'e1-g1': ['h1', 'f1'],
           'e1-c1': ['a1', 'd1'],
           'e8-g8': ['h8', 'f8'],
           'e8-c8': ['a8', 'd8'],
         };
-        const rookPair = castleMap[`${lastMove.from}-${lastMove.to}`];
+        const rookPair = castleMap[`${moveFrom}-${moveTo}`];
         if (rookPair) {
           const [rFrom, rTo] = rookPair;
-          const rFromVis = sqToVisualCoord(rFrom);
-          const rToVis = sqToVisualCoord(rTo);
-          nextGlides[rTo] = {
-            dx: (rFromVis.col - rToVis.col) * 100,
-            dy: (rFromVis.row - rToVis.row) * 100,
-            seq,
-          };
+          const rPiece = currPieces.get(rTo);
+          if (rPiece && rPiece.type === 'r' && rPiece.color === movedPiece.color) {
+            const rFromVis = sqToVisualCoord(rFrom);
+            const rToVis = sqToVisualCoord(rTo);
+            items.push({
+              id: `${seq}-${rTo}`,
+              toSq: rTo,
+              fromCol: rFromVis.col,
+              fromRow: rFromVis.row,
+              toCol: rToVis.col,
+              toRow: rToVis.row,
+              color: rPiece.color,
+              type: rPiece.type,
+              seq,
+            });
+          }
         }
       }
-      setGlides(nextGlides);
+      setGlideItems(items);
     }
 
-    const timer = setTimeout(() => {
-      setGlides(curr => (curr[lastMove.to]?.seq === seq ? {} : curr));
+    const fallbackTimer = setTimeout(() => {
+      setGlideItems(curr => (curr.length > 0 && curr[0].seq === seq ? [] : curr));
       setCaptureFx(curr => (curr?.seq === seq ? null : curr));
-    }, 360);
-    return () => clearTimeout(timer);
-  }, [currentFen, lastMove?.from, lastMove?.to, flipped, animations]);
+    }, 350);
+    return () => clearTimeout(fallbackTimer);
+  }, [currentFen, effectiveLastMove?.from, effectiveLastMove?.to, flipped, animations, displayGame, sqToVisualCoord]);
 
-  const attemptMove = useCallback((from: string, to: string, viaDrag = false) => {
-    const piece = game.get(from as ChessJsSquare);
+  const executeCalcMove = useCallback((from: string, to: string, promotion = 'q') => {
+    try {
+      const next = new Chess(calcFen || liveFen);
+      const mv = next.move({ from, to, promotion });
+      if (!mv) return;
+      setCalcFen(next.fen());
+      setCalcLastMove({ from: mv.from, to: mv.to });
+      setCalcLine(prev => [...prev, mv.san]);
+    } catch { /* ignore illegal preview move */ }
+  }, [calcFen, liveFen]);
+
+  const attemptMove = useCallback((from: string, to: string, viaDrag = false, forceCalc = false) => {
+    const useCalc = forceCalc || isCalcMode;
+    const activeGame = useCalc ? displayGame : game;
+    const piece = activeGame.get(from as ChessJsSquare);
     if (piece?.type === 'p' && (to[1] === '1' || to[1] === '8')) {
-      setPendingPromotion({ from, to });
+      setPendingPromotion({ from, to, isCalc: useCalc });
       return;
     }
     if (viaDrag) {
       lastDragMoveRef.current = { from, to, at: Date.now() };
     }
-    onMove(from, to);
-  }, [game, onMove]);
+    if (useCalc) {
+      executeCalcMove(from, to);
+    } else {
+      onMove(from, to);
+    }
+  }, [isCalcMode, displayGame, game, executeCalcMove, onMove]);
 
-  const handleSquareClick = useCallback((row: number, col: number) => {
+  const handleSquareClick = useCallback((e: React.MouseEvent, row: number, col: number) => {
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
     }
-    if (disabled || pendingPromotion) return;
+    if (pendingPromotion) return;
+
+    const wantCalc = allowCalcMode && (e.ctrlKey || ctrlHeld);
+    if (wantCalc && !ctrlHeld) setCtrlHeld(true);
+    if (!wantCalc && disabled) return;
+
     const sq = coordToSq(row, col);
     const piece = board[row][col];
 
@@ -253,7 +508,7 @@ export default function ChessBoard({
       if (selected === sq) {
         clearSelection();
       } else if (legalMoves.includes(sq)) {
-        attemptMove(selected, sq);
+        attemptMove(selected, sq, false, wantCalc);
         clearSelection();
       } else if (piece && piece.color === turn) {
         setSelected(sq);
@@ -265,17 +520,21 @@ export default function ChessBoard({
       setSelected(sq);
       setLegalMoves(getLegalMovesFrom(sq));
     }
-  }, [disabled, pendingPromotion, selected, legalMoves, turn, game, board, attemptMove, clearSelection]);
+  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, selected, legalMoves, turn, board, attemptMove, clearSelection, getLegalMovesFrom]);
 
   const handleMouseDown = useCallback((e: React.MouseEvent, row: number, col: number) => {
-    if (disabled || e.button !== 0 || pendingPromotion) return;
+    if (e.button !== 0 || pendingPromotion) return;
+    const wantCalc = allowCalcMode && (e.ctrlKey || ctrlHeld);
+    if (wantCalc && !ctrlHeld) setCtrlHeld(true);
+    if (!wantCalc && disabled) return;
+
     const piece = board[row][col];
     if (!piece || piece.color !== turn) return;
     const sq = coordToSq(row, col);
     setDragPiece({ sq, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false });
-  }, [disabled, pendingPromotion, board, turn]);
+  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, board, turn]);
 
-  // Global listeners so dragging outside the board still works
+  // Global listeners so dragging outside the board still works smoothly
   useEffect(() => {
     if (!dragPiece) return;
 
@@ -299,8 +558,9 @@ export default function ChessBoard({
         const targetSq = getSquareFromClient(e.clientX, e.clientY);
         const moves = getLegalMovesFrom(dragPiece.sq);
         suppressClickRef.current = true;
+        const wantCalc = allowCalcMode && (e.ctrlKey || ctrlHeld);
         if (targetSq && targetSq !== dragPiece.sq && moves.includes(targetSq)) {
-          attemptMove(dragPiece.sq, targetSq, true);
+          attemptMove(dragPiece.sq, targetSq, true, wantCalc);
         }
         setSelected(null);
         setLegalMoves([]);
@@ -316,7 +576,7 @@ export default function ChessBoard({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [dragPiece, attemptMove, getSquareFromClient]);
+  }, [dragPiece, attemptMove, getSquareFromClient, getLegalMovesFrom, allowCalcMode, ctrlHeld]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent, row: number, col: number) => {
     e.preventDefault();
@@ -336,10 +596,11 @@ export default function ChessBoard({
 
   const rows = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
   const cols = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+  const glidingTargetSet = useMemo(() => new Set(glideItems.map(g => g.toSq)), [glideItems]);
 
   return (
     <div
-      className="board-wrapper"
+      className={`board-wrapper ${isCalcMode ? 'board-wrapper--calc' : ''}`}
       onMouseMove={handleBoardMouseMove}
       onContextMenu={e => e.preventDefault()}
     >
@@ -351,9 +612,10 @@ export default function ChessBoard({
           const isSelected = selected === sq;
           const isLegal = legalMoves.includes(sq);
           const isCapture = isLegal && piece !== null;
-          const isLastMove = lastMove && (sq === lastMove.from || sq === lastMove.to);
+          const isLastMove = effectiveLastMove && (sq === effectiveLastMove.from || sq === effectiveLastMove.to);
           const isCheck = kingSquare === sq;
           const isDraggingThis = Boolean(dragPiece?.active && dragPiece.sq === sq);
+          const isGlidingHere = glidingTargetSet.has(sq);
           const isFile = flipped ? row === 0 : row === 7;
           const isRank = flipped ? col === 7 : col === 0;
 
@@ -362,20 +624,16 @@ export default function ChessBoard({
           if (isLegal && !isCapture) className += ' square--legal';
           if (isLegal && isCapture) className += ' square--legal-capture';
           if (isCheck) className += ' square--check';
-          if (isLastMove) className += ' square--last-move';
+          if (isLastMove) className += isCalcMode && calcLastMove ? ' square--calc-move' : ' square--last-move';
           if (dragOver === sq && dragPiece?.active) className += ' square--drag-over';
 
-          const glide = glides[sq];
-          const glideStyle = glide
-            ? ({ '--from-x': `${glide.dx}%`, '--from-y': `${glide.dy}%` } as CSSProperties)
-            : undefined;
           const isCaptureHere = captureFx && captureFx.sq === sq;
 
           return (
             <div
               key={sq}
               className={className}
-              onClick={() => handleSquareClick(row, col)}
+              onClick={(e) => handleSquareClick(e, row, col)}
               onContextMenu={(e) => handleContextMenu(e, row, col)}
               onMouseDown={(e) => handleMouseDown(e, row, col)}
             >
@@ -389,9 +647,8 @@ export default function ChessBoard({
               )}
               {piece && !isDraggingThis && (
                 <span
-                  key={glide ? `g-${glide.seq}` : 'static'}
-                  className={`square__piece-wrap ${glide ? 'square__piece-wrap--glide' : ''}`}
-                  style={glideStyle}
+                  className="square__piece-wrap"
+                  style={isGlidingHere ? { opacity: 0 } : undefined}
                 >
                   <PieceSvg color={piece.color} type={piece.type} className="square__piece" />
                 </span>
@@ -407,7 +664,16 @@ export default function ChessBoard({
         }))}
       </div>
 
-      {/* Team arrows overlay */}
+      {/* Dedicated GPU-composited top-level piece glide layer (never clips!) */}
+      {glideItems.length > 0 && (
+        <div className="piece-glide-layer" aria-hidden="true">
+          {glideItems.map(item => (
+            <GlideActor key={item.id} item={item} onDone={handleGlideDone} />
+          ))}
+        </div>
+      )}
+
+      {/* Team / best-move arrows overlay */}
       <svg className="arrows-overlay" viewBox="0 0 8 8" preserveAspectRatio="none">
         <defs>
           {arrows.map((arrow, i) => arrowMarker(`arrow-head-${i}`, arrow.color))}
@@ -449,18 +715,17 @@ export default function ChessBoard({
         })()}
       </svg>
 
-      {/* Circular move-quality badge on the played piece's square */}
-      {moveBadge && moveBadge.classification && (() => {
+      {/* Circular move-quality badge — ICON ONLY (no text label on board!) */}
+      {!isCalcMode && moveBadge && moveBadge.classification && (() => {
         const coord = sqToVisualCoord(moveBadge.sq);
         const bg = getBadgeColor(moveBadge.classification);
-        const icon = getBadgeIcon(moveBadge.classification);
+        const iconUrl = getBadgeIconUrl(moveBadge.classification);
         const label = getBadgeLabel(moveBadge.classification);
-        const alignRight = coord.col >= 5;
         const alignBottom = coord.row === 0;
         return (
           <div
             key={`${moveBadge.sq}-${moveBadge.classification}-${currentFen}`}
-            className={`move-quality-overlay ${alignRight ? 'move-quality-overlay--left' : ''} ${alignBottom ? 'move-quality-overlay--below' : ''}`}
+            className={`move-quality-overlay ${alignBottom ? 'move-quality-overlay--below' : ''}`}
             style={{
               left: `${(coord.col + 1) * 12.5}%`,
               top: `${coord.row * 12.5}%`,
@@ -468,18 +733,27 @@ export default function ChessBoard({
             title={label}
           >
             <span className="move-quality-circle" style={{ background: bg }}>
-              {icon}
-            </span>
-            <span className="move-quality-label" style={{ background: bg }}>
-              {label}
+              {iconUrl && <img src={iconUrl} alt={label} className="move-quality-svg" draggable={false} />}
             </span>
           </div>
         );
       })()}
 
+      {/* Ctrl + LMB Calculation Mode banner */}
+      {isCalcMode && (
+        <div className="calc-mode-banner">
+          <SvgIcon name="calc" size={16} />
+          <span>
+            {calcLine.length > 0
+              ? `Расчёт: ${calcLine.slice(-6).join(' ')} — отпустите Ctrl для возврата`
+              : 'Режим расчёта (Ctrl + ЛКМ) — отпустите Ctrl для возврата'}
+          </span>
+        </div>
+      )}
+
       {/* Dragged piece follows cursor */}
       {dragPiece?.active && (() => {
-        const piece = game.get(dragPiece.sq as ChessJsSquare);
+        const piece = displayGame.get(dragPiece.sq as ChessJsSquare);
         if (!piece || !boardRef.current) return null;
         const rect = boardRef.current.getBoundingClientRect();
         const sqSize = rect.width / 8;
@@ -511,7 +785,11 @@ export default function ChessBoard({
                 className="promotion-picker__btn"
                 title={p.label}
                 onClick={() => {
-                  onMove(pendingPromotion.from, pendingPromotion.to, p.type);
+                  if (pendingPromotion.isCalc) {
+                    executeCalcMove(pendingPromotion.from, pendingPromotion.to, p.type);
+                  } else {
+                    onMove(pendingPromotion.from, pendingPromotion.to, p.type);
+                  }
                   setPendingPromotion(null);
                 }}
               >

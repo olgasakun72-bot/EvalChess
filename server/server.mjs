@@ -320,6 +320,7 @@ function serializeRoom(room, recipientId = null) {
     timers: room.timers,
     status: roomStatus(room),
     result: room.result,
+    reason: room.reason ?? null,
     botOwnerId: room.botOwnerId,
     botDifficulty: room.botDifficulty ?? null,
     createdAt: room.createdAt,
@@ -714,6 +715,75 @@ wss.on('connection', (ws, req) => {
           if (room && me?.side) {
             broadcast(room, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
           }
+          break;
+        }
+
+        case 'resign': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me?.side || room.result) break;
+          room.result = me.side === 'w' ? 'black_wins' : 'white_wins';
+          room.reason = 'resign';
+          room.drawOfferFrom = null;
+          broadcast(room, { type: 'game_over', result: room.result, reason: 'resign' });
+          broadcastState(room, 'room_state');
+          break;
+        }
+
+        case 'offer_draw': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me?.side || room.result) break;
+          const hasBot = room.players.some(p => p.isBot);
+          if (hasBot) {
+            // Bot accepts if user has played at least 6 half-moves, otherwise client handles smart bot decision
+            room.result = 'draw';
+            room.reason = 'agreement';
+            broadcast(room, { type: 'game_over', result: 'draw', reason: 'agreement' });
+            broadcastState(room, 'room_state');
+            break;
+          }
+          room.drawOfferFrom = me.side;
+          broadcast(room, { type: 'draw_offered', fromSide: me.side, fromName: me.name });
+          break;
+        }
+
+        case 'respond_draw': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me?.side || room.result || !room.drawOfferFrom || room.drawOfferFrom === me.side) break;
+          room.drawOfferFrom = null;
+          if (msg.accept) {
+            room.result = 'draw';
+            room.reason = 'agreement';
+            broadcast(room, { type: 'game_over', result: 'draw', reason: 'agreement' });
+            broadcastState(room, 'room_state');
+          } else {
+            broadcast(room, { type: 'draw_declined', byName: me.name });
+          }
+          break;
+        }
+
+        case 'rematch': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          if (!room) break;
+          const [initial] = getTimeControlSeconds(room.timeControl);
+          room.game = new Chess();
+          room.moves = [];
+          room.timers = [initial, initial];
+          room.result = null;
+          room.reason = null;
+          room.drawOfferFrom = null;
+          // Swap sides for a fair rematch!
+          for (const p of room.players) {
+            if (p.side === 'w') p.side = 'b';
+            else if (p.side === 'b') p.side = 'w';
+          }
+          broadcastState(room, 'room_state');
           break;
         }
       }

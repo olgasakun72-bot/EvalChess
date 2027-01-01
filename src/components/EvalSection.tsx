@@ -1,13 +1,16 @@
 import { formatEval, evalToPercent } from '../lib/evaluation';
+import SvgIcon from './SvgIcon';
 import type { EvalState } from '../lib/types';
 
 interface EvalBarProps {
   eval: EvalState | null;
   /** Only enabled inside History / ReplayModal — never during live play */
   showBestMove?: boolean;
+  /** Indicates live Ctrl-calculation preview evaluation */
+  isCalcPreview?: boolean;
 }
 
-export default function EvalSection({ eval: evalState, showBestMove = false }: EvalBarProps) {
+export default function EvalSection({ eval: evalState, showBestMove = false, isCalcPreview = false }: EvalBarProps) {
   if (!evalState) {
     return (
       <div className="eval-section">
@@ -39,16 +42,24 @@ export default function EvalSection({ eval: evalState, showBestMove = false }: E
 
   const advantageLabel =
     advantage === 'white'
-      ? '♔ Перевес белых'
+      ? 'Перевес белых'
       : advantage === 'black'
-        ? '♚ Перевес чёрных'
-        : '⚖ Равная позиция';
+        ? 'Перевес чёрных'
+        : 'Равная позиция';
+
+  const advantageIcon =
+    advantage === 'white'
+      ? 'king-white'
+      : advantage === 'black'
+        ? 'king-black'
+        : 'balance';
 
   return (
-    <div className="eval-section">
+    <div className={`eval-section ${isCalcPreview ? 'eval-section--calc' : ''}`}>
       <div className="eval-section__header">
         <span className={`eval-advantage eval-advantage--${advantage}`}>
-          {advantageLabel}
+          <SvgIcon name={isCalcPreview ? 'calc' : advantageIcon} size={15} />
+          <span>{isCalcPreview ? `Расчёт: ${advantageLabel}` : advantageLabel}</span>
         </span>
         <span className={`eval-section__value eval-section__value--${advantage}`}>
           {formatted}
@@ -57,10 +68,10 @@ export default function EvalSection({ eval: evalState, showBestMove = false }: E
 
       <div className="eval-bar__sides">
         <span className={advantage === 'white' ? 'eval-bar__side eval-bar__side--lead' : 'eval-bar__side'}>
-          ♔ Белые {whitePct}%{advantage === 'white' ? ' →' : ''}
+          <SvgIcon name="king-white" size={13} /> Белые {whitePct}%
         </span>
         <span className={advantage === 'black' ? 'eval-bar__side eval-bar__side--lead' : 'eval-bar__side'}>
-          {advantage === 'black' ? '← ' : ''}{blackPct}% Чёрные ♚
+          {blackPct}% Чёрные <SvgIcon name="king-black" size={13} />
         </span>
       </div>
 

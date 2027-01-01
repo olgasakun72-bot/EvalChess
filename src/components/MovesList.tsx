@@ -1,5 +1,5 @@
 import type { MoveRecord } from '../lib/types';
-import { getBadgeClass, getBadgeColor, getBadgeIcon, getBadgeLabel } from '../lib/evaluation';
+import { getBadgeClass, getBadgeColor, getBadgeIconUrl, getBadgeLabel } from '../lib/evaluation';
 
 interface MovesListProps {
   moves: MoveRecord[];
@@ -28,6 +28,7 @@ export default function MovesList({ moves, activeMoveIndex, onMoveClick }: Moves
     if (!move || idx === undefined) return <div className="moves-panel__move" />;
 
     const cls = move.classification;
+    const iconUrl = getBadgeIconUrl(cls);
     return (
       <div
         className={`moves-panel__move ${activeMoveIndex === idx ? 'moves-panel__move--active' : ''}`}
@@ -35,12 +36,12 @@ export default function MovesList({ moves, activeMoveIndex, onMoveClick }: Moves
         title={cls ? `${move.san} — ${getBadgeLabel(cls)}` : move.san}
       >
         <span className="moves-panel__san">{move.san}</span>
-        {cls && (
+        {cls && iconUrl && (
           <span
             className={`moves-panel__dot ${getBadgeClass(cls)}`}
             style={{ background: getBadgeColor(cls) }}
           >
-            {getBadgeIcon(cls)}
+            <img src={iconUrl} alt="" className="moves-panel__dot-svg" draggable={false} />
           </span>
         )}
       </div>

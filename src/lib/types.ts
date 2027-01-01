@@ -51,6 +51,7 @@ export interface RoomState {
   timers: number[];
   status: 'waiting' | 'playing' | 'finished';
   result: string | null;
+  reason?: string | null;
   botOwnerId?: string | null;
   botDifficulty?: BotDifficulty;
   createdAt: number;

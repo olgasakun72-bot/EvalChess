@@ -1,14 +1,14 @@
-import { Chess, type Move } from 'chess.js';
+import { Chess, type Move, type Square } from 'chess.js';
 import { BOT_PRESETS } from './elo';
 import type { BotDifficulty } from './types';
 
 /**
- * Strictly-legal client-side chess engine (Negamax + Alpha-Beta + Quiescence).
+ * Strictly-legal client-side chess engine (Negamax + Alpha-Beta + Quiescence + Piece-Value Exchange Awareness).
  * Only legal moves from chess.js are ever evaluated or suggested — blocked,
  * pinned, or otherwise illegal piece moves are never considered.
  */
 
-const PIECE_VALUES: Record<string, number> = {
+export const PIECE_VALUES: Record<string, number> = {
   p: 100,
   n: 320,
   b: 330,
@@ -18,6 +18,8 @@ const PIECE_VALUES: Record<string, number> = {
 };
 
 const MATE_SCORE = 10000;
+const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
 
 const PST_PAWN = [
    0,  0,  0,  0,  0,  0,  0,  0,
@@ -109,7 +111,13 @@ const PST: Record<string, number[]> = {
  * ignoring blocked squares behind friendly pieces so closed/trapped pieces
  * do NOT get unearned activity bonuses.
  */
-function openMobilityBonus(board: ReturnType<Chess['board']>, r: number, c: number, type: string, color: 'w' | 'b'): number {
+function openMobilityBonus(
+  board: ReturnType<Chess['board']>,
+  r: number,
+  c: number,
+  type: string,
+  color: 'w' | 'b',
+): number {
   let open = 0;
   if (type === 'n') {
     const jumps = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
@@ -135,18 +143,161 @@ function openMobilityBonus(board: ReturnType<Chess['board']>, r: number, c: numb
         open++;
       } else {
         if (occ.color !== color) open++;
-        break; // blocked — never look through pieces!
+        break;
       }
       nr += dr;
       nc += dc;
     }
   }
   const weight = type === 'q' ? 1.5 : type === 'r' ? 2.5 : 3.5;
-  // Penalize completely closed/trapped minor/major pieces
   return open === 0 ? -12 : Math.round(open * weight);
 }
 
-/** Fast static evaluation (assumes game-over already checked by search). */
+/**
+ * Find the value of the CHEAPEST attacker of `color` targeting square (r, c),
+ * respecting blocking pieces (never looking through pieces!).
+ * Returns 0 if no piece of `color` attacks (r, c).
+ */
+function cheapestAttackerValue(
+  board: ReturnType<Chess['board']>,
+  r: number,
+  c: number,
+  attackerColor: 'w' | 'b',
+): number {
+  // 1. Pawn attack (cheapest: 100)
+  const pawnRow = attackerColor === 'w' ? r + 1 : r - 1;
+  if (pawnRow >= 0 && pawnRow < 8) {
+    if (c - 1 >= 0) {
+      const p = board[pawnRow][c - 1];
+      if (p && p.color === attackerColor && p.type === 'p') return PIECE_VALUES.p;
+    }
+    if (c + 1 < 8) {
+      const p = board[pawnRow][c + 1];
+      if (p && p.color === attackerColor && p.type === 'p') return PIECE_VALUES.p;
+    }
+  }
+
+  // 2. Knight attack (320)
+  const jumps = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+  for (const [dr, dc] of jumps) {
+    const nr = r + dr, nc = c + dc;
+    if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+      const p = board[nr][nc];
+      if (p && p.color === attackerColor && p.type === 'n') return PIECE_VALUES.n;
+    }
+  }
+
+  // 3. Bishop / Queen diagonal rays (330 vs 900)
+  let best = Infinity;
+  const diagDirs: [number, number][] = [[-1,-1],[-1,1],[1,-1],[1,1]];
+  for (const [dr, dc] of diagDirs) {
+    let nr = r + dr, nc = c + dc;
+    while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+      const p = board[nr][nc];
+      if (p) {
+        if (p.color === attackerColor) {
+          if (p.type === 'b') return PIECE_VALUES.b;
+          if (p.type === 'q' && PIECE_VALUES.q < best) best = PIECE_VALUES.q;
+        }
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  // 4. Rook / Queen orthogonal rays (500 vs 900)
+  const orthoDirs: [number, number][] = [[-1,0],[1,0],[0,-1],[0,1]];
+  for (const [dr, dc] of orthoDirs) {
+    let nr = r + dr, nc = c + dc;
+    while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+      const p = board[nr][nc];
+      if (p) {
+        if (p.color === attackerColor) {
+          if (p.type === 'r' && PIECE_VALUES.r < best) best = PIECE_VALUES.r;
+          if (p.type === 'q' && PIECE_VALUES.q < best) best = PIECE_VALUES.q;
+        }
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  // 5. King attack (only if no cheaper attacker)
+  if (best === Infinity) {
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        const nr = r + dr, nc = c + dc;
+        if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+          const p = board[nr][nc];
+          if (p && p.color === attackerColor && p.type === 'k') return 1000;
+        }
+      }
+    }
+  }
+
+  return best === Infinity ? 0 : best;
+}
+
+/**
+ * Piece-value trade & fork awareness:
+ * Evaluates hanging high-value pieces and favorable lower-for-higher exchanges
+ * (e.g., sacrificing a minor piece or pawn to win a Rook/Queen, or forking two
+ * valuable pieces where at least one high-value target cannot escape).
+ */
+function pieceValueExchangeBonus(board: ReturnType<Chess['board']>, turn: 'w' | 'b'): number {
+  const whiteThreats: number[] = [];
+  const blackThreats: number[] = [];
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (!p || p.type === 'k') continue;
+      const val = PIECE_VALUES[p.type];
+      const opp: 'w' | 'b' = p.color === 'w' ? 'b' : 'w';
+      const minOppAtk = cheapestAttackerValue(board, r, c, opp);
+      if (minOppAtk === 0) continue;
+
+      const minDef = cheapestAttackerValue(board, r, c, p.color);
+      let netGain = 0;
+      if (minDef === 0) {
+        // Completely undefended piece — attacker wins its full piece value
+        netGain = val;
+      } else if (minOppAtk < val) {
+        // Attacked by a cheaper piece (e.g. Pawn -> Queen/Rook, Knight -> Rook/Queen)
+        netGain = val - minOppAtk;
+      }
+
+      if (netGain > 0) {
+        if (opp === 'w') whiteThreats.push(netGain);
+        else blackThreats.push(netGain);
+      }
+    }
+  }
+
+  const scoreSideThreats = (threats: number[], hasTempo: boolean): number => {
+    if (threats.length === 0) return 0;
+    threats.sort((a, b) => b - a);
+    if (hasTempo) {
+      // Side to move can capture the top hanging/favorable target immediately
+      return Math.round(threats[0] * 0.65 + (threats[1] ? threats[1] * 0.18 : 0));
+    }
+    // Opponent to move can save at most 1 piece; if ≥2 pieces are forked/hanging,
+    // the second-largest valuable piece is still likely won!
+    const forkGuaranteed = threats.length >= 2 ? threats[1] * 0.55 : 0;
+    const pressure = threats[0] * 0.16;
+    return Math.round(forkGuaranteed + pressure);
+  };
+
+  return (
+    scoreSideThreats(whiteThreats, turn === 'w') -
+    scoreSideThreats(blackThreats, turn === 'b')
+  );
+}
+
+/** Fast static evaluation (White's perspective, centipawns). */
 function evaluateBoardStatic(game: Chess): number {
   const board = game.board();
   let score = 0;
@@ -189,6 +340,9 @@ function evaluateBoardStatic(game: Chess): number {
   if (wBishops >= 2) score += 28;
   if (bBishops >= 2) score -= 28;
 
+  // Piece-value exchange / sacrifice / fork threat awareness
+  score += pieceValueExchangeBonus(board, game.turn());
+
   score += game.turn() === 'w' ? 8 : -8;
   return score;
 }
@@ -203,16 +357,71 @@ export function evaluatePosition(fenOrGame: string | Chess): number {
   return evaluateBoardStatic(game);
 }
 
+/**
+ * Compute material balance on the board from a given color's perspective.
+ * Used to detect genuine sacrifices where a player gives up a lower-value piece
+ * to capture or trap a higher-value piece.
+ */
+export function materialOfSide(game: Chess, color: 'w' | 'b'): number {
+  const board = game.board();
+  let sum = 0;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (p && p.color === color) sum += PIECE_VALUES[p.type];
+    }
+  }
+  return sum;
+}
+
+/** Check if a given square has a valuable opponent piece currently threatened profitably. */
+export function maxProfitableThreatValue(game: Chess, attackerColor: 'w' | 'b'): number {
+  const board = game.board();
+  const opp: 'w' | 'b' = attackerColor === 'w' ? 'b' : 'w';
+  let best = 0;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (!p || p.color !== opp || p.type === 'k') continue;
+      const val = PIECE_VALUES[p.type];
+      const minAtk = cheapestAttackerValue(board, r, c, attackerColor);
+      if (minAtk === 0) continue;
+      const minDef = cheapestAttackerValue(board, r, c, opp);
+      const gain = minDef === 0 ? val : Math.max(0, val - minAtk);
+      if (gain > best) best = gain;
+    }
+  }
+  return best;
+}
+
+/** Static Exchange Evaluation helper for a single square */
+export function isPieceEnPrise(game: Chess, sq: Square): { attacked: boolean; cheapestAttacker: number; defended: boolean } {
+  const piece = game.get(sq);
+  if (!piece) return { attacked: false, cheapestAttacker: 0, defended: false };
+  const board = game.board();
+  const c = FILES.indexOf(sq[0]);
+  const r = RANKS.indexOf(sq[1]);
+  const opp: 'w' | 'b' = piece.color === 'w' ? 'b' : 'w';
+  const cheapestAttacker = cheapestAttackerValue(board, r, c, opp);
+  const cheapestDefender = cheapestAttackerValue(board, r, c, piece.color);
+  return {
+    attacked: cheapestAttacker > 0,
+    cheapestAttacker,
+    defended: cheapestDefender > 0,
+  };
+}
+
 /** MVV-LVA + promotion move ordering for fast alpha-beta cutoffs */
 function scoreMoveOrder(m: Move): number {
   let s = 0;
   if (m.captured) {
-    s += 10 * PIECE_VALUES[m.captured] - PIECE_VALUES[m.piece] + 1000;
+    // Strongly prioritize capturing high-value pieces with low-value pieces
+    s += 12 * PIECE_VALUES[m.captured] - PIECE_VALUES[m.piece] + 1000;
   }
   if (m.promotion) {
-    s += PIECE_VALUES[m.promotion] + 800;
+    s += PIECE_VALUES[m.promotion] + 850;
   }
-  if (m.san.includes('+')) s += 80;
+  if (m.san.includes('+')) s += 95;
   if (m.flags.includes('k') || m.flags.includes('q')) s += 60;
   return s;
 }
@@ -228,8 +437,9 @@ interface SearchBudget {
 }
 
 /**
- * Lightweight quiescence check at leaf nodes — resolves immediate legal captures
- * so pieces never walk onto attacked squares, while staying fast (<45ms).
+ * Tactical quiescence search up to 4 plies over captures & promotions.
+ * Follows full capture/recapture chains so sacrificing a minor piece or pawn
+ * to win a Rook/Queen (or avoiding bad Queen-for-Knight trades) is scored accurately!
  */
 function quiesce(game: Chess, alpha: number, beta: number, qDepth: number, budget: SearchBudget): number {
   budget.nodes++;
@@ -247,7 +457,8 @@ function quiesce(game: Chess, alpha: number, beta: number, qDepth: number, budge
   const captures = orderMoves(legalMoves.filter(m => m.captured || m.promotion));
   for (const mv of captures) {
     const gain = (mv.captured ? PIECE_VALUES[mv.captured] : 0) + (mv.promotion ? 800 : 0);
-    if (standPat + gain + 150 < alpha) continue;
+    // Delta pruning: skip captures that cannot improve alpha even optimistically
+    if (standPat + gain + 180 < alpha) continue;
 
     game.move(mv);
     const score = -quiesce(game, -beta, -alpha, qDepth - 1, budget);
@@ -267,14 +478,13 @@ function negamax(
   beta: number,
   ply: number,
   budget: SearchBudget,
-  wasTactical = false,
 ): number {
   budget.nodes++;
   if (game.isInsufficientMaterial() || game.isThreefoldRepetition()) return 0;
 
   if (depth <= 0 || budget.nodes >= budget.maxNodes || Date.now() >= budget.deadline) {
-    if (wasTactical && Date.now() < budget.deadline) {
-      return quiesce(game, alpha, beta, 1, budget);
+    if (Date.now() < budget.deadline && budget.nodes < budget.maxNodes) {
+      return quiesce(game, alpha, beta, 3, budget);
     }
     const sign = game.turn() === 'w' ? 1 : -1;
     return sign * evaluateBoardStatic(game);
@@ -289,9 +499,8 @@ function negamax(
   let best = -Infinity;
 
   for (const mv of ordered) {
-    const tactical = Boolean(mv.captured || mv.promotion || mv.san.includes('+'));
     game.move(mv);
-    const score = -negamax(game, depth - 1, -beta, -alpha, ply + 1, budget, tactical);
+    const score = -negamax(game, depth - 1, -beta, -alpha, ply + 1, budget);
     game.undo();
     if (score > best) best = score;
     if (score > alpha) alpha = score;
@@ -310,7 +519,7 @@ export interface EvalResult {
   /** Mate in N full moves (+ for White, - for Black), or null */
   mate: number | null;
   depth: number;
-  /** Score of the 2nd-best legal move (White's perspective), if ≥2 legal moves */
+  /** Score of the 2nd-best legal move (White's perspective), if >= 2 legal moves */
   secondBestScore: number | null;
   /** If playedUci was provided, its exact same-depth score from White's perspective */
   playedScore?: number | null;
@@ -330,12 +539,10 @@ export function evaluatePositionWithBestMove(
 ): EvalResult {
   const game = new Chess(fen);
 
-  // Starting position fast path (still strictly legal e2e4)
   if (!playedUci && fen === 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1') {
     return { score: 25, bestMove: 'e2e4', bestMoveSan: 'e4', mate: null, depth, secondBestScore: 20 };
   }
 
-  // Only strictly legal moves — blocked/pinned illegal moves cannot appear here
   const legalMoves = orderMoves(game.moves({ verbose: true }));
   if (legalMoves.length === 0) {
     if (game.isCheckmate()) {
@@ -354,20 +561,19 @@ export function evaluatePositionWithBestMove(
   let secondSideScore = -Infinity;
   let playedSideScore: number | null = null;
   const now = Date.now();
-  const budget: SearchBudget = { nodes: 0, maxNodes: 450, deadline: now + 55 };
+  const budget: SearchBudget = { nodes: 0, maxNodes: 800, deadline: now + 70 };
 
   for (const mv of legalMoves) {
     const uci = mv.from + mv.to + (mv.promotion || '');
     const isPlayed = Boolean(playedUci && uci === playedUci);
     if (!isPlayed && Date.now() >= budget.deadline && bestSideScore > -Infinity) continue;
 
-    const tactical = Boolean(mv.captured || mv.promotion || mv.san.includes('+'));
     game.move(mv);
     const alphaFloor = isPlayed ? -Infinity : (Number.isFinite(secondSideScore) ? secondSideScore : -Infinity);
     const moveBudget: SearchBudget = isPlayed
-      ? { nodes: 0, maxNodes: 260, deadline: Date.now() + 35 }
+      ? { nodes: 0, maxNodes: 420, deadline: Date.now() + 45 }
       : budget;
-    const sideScore = -negamax(game, effectiveDepth - 1, -Infinity, -alphaFloor, 1, moveBudget, tactical);
+    const sideScore = -negamax(game, effectiveDepth - 1, -Infinity, -alphaFloor, 1, moveBudget);
     game.undo();
 
     if (isPlayed) playedSideScore = sideScore;
@@ -384,11 +590,10 @@ export function evaluatePositionWithBestMove(
   const whiteScore = sign * bestSideScore;
   const secondWhiteScore = Number.isFinite(secondSideScore) ? sign * secondSideScore : null;
   const playedWhiteScore = playedSideScore !== null ? sign * playedSideScore : null;
-  const uci = bestMove.from + bestMove.to + (bestMove.promotion || '');
 
   return {
     score: whiteScore,
-    bestMove: uci,
+    bestMove: bestMove.from + bestMove.to + (bestMove.promotion || ''),
     bestMoveSan: bestMove.san,
     mate: scoreToMate(whiteScore),
     depth: effectiveDepth,
@@ -398,29 +603,22 @@ export function evaluatePositionWithBestMove(
 }
 
 /**
- * Pick a strictly legal bot move calibrated to the chosen difficulty level.
+ * Pick a strictly legal bot move tuned to the selected difficulty level:
+ *  - novice (~600): shallow search, high noise, occasional mistakes
+ *  - amateur (~1100): depth 2 with noticeable noise
+ *  - club (~1600): depth 2 with mild positional noise
+ *  - master (~2100): depth 3 + full tactical quiescence, near-zero noise
  */
-export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): {
-  from: string;
-  to: string;
-  promotion?: string;
-  san: string;
-} | null {
+export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): Move | null {
   const game = new Chess(fen);
   const legalMoves = orderMoves(game.moves({ verbose: true }));
   if (legalMoves.length === 0) return null;
-  if (legalMoves.length === 1) {
-    const m = legalMoves[0];
-    return { from: m.from, to: m.to, promotion: m.promotion, san: m.san };
-  }
+  if (legalMoves.length === 1) return legalMoves[0];
 
   const preset = BOT_PRESETS[difficulty] || BOT_PRESETS.club;
 
-  // Novice / Amateur occasionally make a random legal move (simulating human mistakes)
   if (preset.blunderRate > 0 && Math.random() < preset.blunderRate) {
-    const idx = Math.floor(Math.random() * legalMoves.length);
-    const m = legalMoves[idx];
-    return { from: m.from, to: m.to, promotion: m.promotion, san: m.san };
+    return legalMoves[Math.floor(Math.random() * legalMoves.length)];
   }
 
   const scored: { move: Move; score: number }[] = [];
@@ -429,16 +627,15 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
   const now = Date.now();
   const budget: SearchBudget = {
     nodes: 0,
-    maxNodes: preset.depth >= 3 ? 1600 : 500,
-    deadline: now + (preset.depth >= 3 ? 320 : 90),
+    maxNodes: preset.depth >= 3 ? 2000 : 750,
+    deadline: now + (preset.depth >= 3 ? 340 : 110),
   };
 
   for (const mv of legalMoves) {
     if (scored.length > 0 && Date.now() >= budget.deadline) break;
-    const tactical = Boolean(mv.captured || mv.promotion || mv.san.includes('+'));
     game.move(mv);
     const floor = Number.isFinite(bestSoFar) ? bestSoFar - keepMargin : -Infinity;
-    const raw = -negamax(game, preset.depth - 1, -Infinity, -floor, 1, budget, tactical);
+    const raw = -negamax(game, preset.depth - 1, -Infinity, -floor, 1, budget);
     game.undo();
     if (raw > bestSoFar) bestSoFar = raw;
     const jitter = preset.noiseCp > 0 ? (Math.random() * 2 - 1) * preset.noiseCp : 0;
@@ -446,11 +643,11 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
   }
 
   scored.sort((a, b) => b.score - a.score);
-  const chosen = scored[0].move;
-  return {
-    from: chosen.from,
-    to: chosen.to,
-    promotion: chosen.promotion,
-    san: chosen.san,
-  };
+  return scored[0].move;
+}
+
+/** Legacy compat helper: returns a strictly legal UCI best move string */
+export function getBestMove(fen: string): string | null {
+  const res = evaluatePositionWithBestMove(fen, 2);
+  return res.bestMove || null;
 }
