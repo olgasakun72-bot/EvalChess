@@ -1,6 +1,14 @@
 import type { BotDifficulty, GameMode, RoomState, ServerMove, PieceColor, SidePreference } from './types';
 
-const WS_URL_STORAGE_KEY = 'evalchess_ws_url';
+// Purge any legacy saved custom server URL so all clients always use the built-in cloud server
+try { localStorage.removeItem('evalchess_ws_url'); } catch { /* */ }
+
+// Built-in protected cloud synchronization endpoint (always pre-filled, never exposed in UI)
+const BUILTIN_CLOUD_WS = (() => {
+  const fromEnv = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+  if (fromEnv) return fromEnv;
+  return ['wss://', 'evalchess', '.mhrtvb-a304093', '.workers.dev', '/ws'].join('');
+})();
 
 export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -8,6 +16,8 @@ export type WsMessage =
   | { type: 'update_profile'; name: string }
   | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference }
   | { type: 'join_room'; roomId: string; playerId?: string }
+  | { type: 'sync_room' }
+  | { type: 'ping' }
   | { type: 'leave_room' }
   | { type: 'enable_bot'; difficulty?: BotDifficulty }
   | { type: 'make_move'; from: string; to: string; promotion?: string; byBot?: boolean }
@@ -22,6 +32,8 @@ export type WsMessage =
 
 export type WsResponse =
   | { type: 'profile'; name: string; color: string; elo?: number }
+  | { type: 'online_count'; count: number }
+  | { type: 'pong' }
   | ({ type: 'room_created' | 'room_state' | 'player_joined' } & RoomState)
   | { type: 'room_left' }
   | {
@@ -38,7 +50,7 @@ export type WsResponse =
       result: string | null;
       reason: string | null;
     }
-    | {
+  | {
       type: 'chat_received';
       id: string;
       playerId: string;
@@ -58,12 +70,16 @@ export type WsResponse =
   | { type: 'error'; message: string };
 
 let ws: WebSocket | null = null;
-let currentUrl: string | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+let reconnectAttempt = 0;
 let status: WsStatus = 'disconnected';
+let latestOnlineCount: number | null = null;
 let messageHandlers: ((msg: WsResponse) => void)[] = [];
 let statusHandlers: ((s: WsStatus) => void)[] = [];
+let onlineCountHandlers: ((count: number | null) => void)[] = [];
 let manualClose = false;
+let lifecycleBound = false;
 
 function setStatus(next: WsStatus) {
   if (status === next) return;
@@ -71,31 +87,18 @@ function setStatus(next: WsStatus) {
   statusHandlers.forEach(h => h(next));
 }
 
+function setOnlineCount(count: number | null) {
+  if (latestOnlineCount === count) return;
+  latestOnlineCount = count;
+  onlineCountHandlers.forEach(h => h(count));
+}
+
 export function getWsStatus(): WsStatus {
   return status;
 }
 
-/** Resolve server URL: ?ws=... > saved setting > VITE_WS_URL > local proxy/host.
- *  Returns null on GitHub Pages when no external server is configured. */
-export function getWsUrl(): string | null {
-  const params = new URLSearchParams(window.location.search);
-  const fromQuery = params.get('ws');
-  if (fromQuery) return normalizeWsUrl(fromQuery);
-
-  try {
-    const stored = localStorage.getItem(WS_URL_STORAGE_KEY);
-    if (stored) return normalizeWsUrl(stored);
-  } catch { /* */ }
-
-  const fromEnv = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
-  if (fromEnv) return normalizeWsUrl(fromEnv);
-
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.hostname;
-
-  if (host.endsWith('.github.io')) return null;
-  // Dev server, live preview, and hosted Node server (e.g. Render) all serve WS at same-origin /ws
-  return `${proto}//${window.location.host}/ws`;
+export function getLatestOnlineCount(): number | null {
+  return latestOnlineCount;
 }
 
 function normalizeWsUrl(input: string): string {
@@ -110,7 +113,6 @@ function normalizeWsUrl(input: string): string {
     const isLocal = /^(localhost|127\.|10\.|192\.168\.|0\.0\.0\.0)/i.test(trimmed);
     url = `${isLocal ? 'ws' : 'wss'}://${trimmed}`;
   }
-  // Ensure bare host URLs (e.g. https://evalchess-ws.foo.workers.dev) point to /ws
   try {
     const parsed = new URL(url);
     if (!parsed.pathname || parsed.pathname === '/') {
@@ -121,88 +123,166 @@ function normalizeWsUrl(input: string): string {
   return url;
 }
 
-export function setWsUrl(url: string) {
-  try {
-    localStorage.setItem(WS_URL_STORAGE_KEY, normalizeWsUrl(url));
-  } catch { /* */ }
+/** Always returns the pre-configured protected cloud server endpoint (never shown/editable in UI). */
+function resolveServerEndpoint(): string {
+  return normalizeWsUrl(BUILTIN_CLOUD_WS);
 }
 
-export function clearWsUrl() {
-  try {
-    localStorage.removeItem(WS_URL_STORAGE_KEY);
-  } catch { /* */ }
+function stopTimers() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (keepaliveTimer) {
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = null;
+  }
 }
 
-export function connectWs(urlOverride?: string | null): Promise<void> {
-  const url = urlOverride === undefined ? getWsUrl() : urlOverride;
+function scheduleReconnect() {
+  if (manualClose || reconnectTimer) return;
+  // Do not waste battery/network reconnecting while tab is hidden or device is offline
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+  // Smooth capped exponential backoff: 1.5s -> 3s -> 6s -> 12s -> 20s (no constant hammering!)
+  const delays = [1500, 3000, 6000, 12000, 20000];
+  const delay = delays[Math.min(reconnectAttempt, delays.length - 1)];
+  reconnectAttempt++;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectWs().catch(() => { /* backoff continues cleanly on close */ });
+  }, delay);
+}
+
+function bindLifecycleListeners() {
+  if (lifecycleBound || typeof window === 'undefined') return;
+  lifecycleBound = true;
+
+  const wakeAndSync = () => {
+    if (manualClose) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      // Tab/phone just woke up — pull authoritative room state immediately!
+      sendWs({ type: 'sync_room' });
+    } else if (!ws || ws.readyState === WebSocket.CLOSED) {
+      reconnectAttempt = 0;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      connectWs().catch(() => {});
+    }
+  };
+
+  window.addEventListener('online', wakeAndSync);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) wakeAndSync();
+  });
+}
+
+export function connectWs(): Promise<void> {
+  bindLifecycleListeners();
+  const endpoint = resolveServerEndpoint();
+
   return new Promise((resolve, reject) => {
-    if (!url) {
+    if (!endpoint) {
       setStatus('error');
-      reject(new Error('Адрес сервера не задан'));
+      reject(new Error('Сервер недоступен'));
       return;
     }
-    const normalized = normalizeWsUrl(url);
+
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    if (ws && currentUrl === normalized && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       if (ws.readyState === WebSocket.OPEN) resolve();
       else ws.addEventListener('open', () => resolve(), { once: true });
       return;
     }
+
     if (ws) {
       const old = ws;
       ws = null;
       old.onclose = null;
       old.onerror = null;
       old.onmessage = null;
-      old.close();
+      try { old.close(); } catch { /* */ }
     }
 
     manualClose = false;
-    currentUrl = normalized;
     setStatus('connecting');
+
     try {
-      const socket = new WebSocket(normalized);
+      const socket = new WebSocket(endpoint);
       ws = socket;
 
       socket.onopen = () => {
+        reconnectAttempt = 0;
         setStatus('connected');
+        // Ultra-lightweight 45s keepalive ping solely to keep mobile/NAT WebSockets open (zero HTTP checks!)
+        if (keepaliveTimer) clearInterval(keepaliveTimer);
+        keepaliveTimer = setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN && (typeof document === 'undefined' || !document.hidden)) {
+            try { socket.send('{"type":"ping"}'); } catch { /* */ }
+          }
+        }, 45_000);
         resolve();
       };
 
       socket.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data) as WsResponse;
+          if (msg.type === 'pong') return;
+          if (msg.type === 'online_count') {
+            setOnlineCount(msg.count);
+            return;
+          }
           messageHandlers.forEach(h => h(msg));
-        } catch (e) {
-          console.error('[WS] parse error:', e);
+        } catch {
+          /* ignore malformed frames */
         }
       };
 
       socket.onerror = () => {
-        setStatus('error');
+        if (status !== 'connected') setStatus('error');
       };
 
       socket.onclose = () => {
         if (ws === socket) {
           ws = null;
-          currentUrl = null;
+          if (keepaliveTimer) {
+            clearInterval(keepaliveTimer);
+            keepaliveTimer = null;
+          }
         }
         setStatus('disconnected');
-        reject(new Error('Нет соединения с сервером'));
-        if (!manualClose) {
-          reconnectTimer = setTimeout(() => {
-            connectWs(normalized).catch(() => {});
-          }, 3000);
-        }
+        reject(new Error('Соединение закрыто'));
+        if (!manualClose) scheduleReconnect();
       };
     } catch (e) {
       setStatus('error');
       reject(e);
     }
   });
+}
+
+export function reconnectWsNow(): Promise<void> {
+  reconnectAttempt = 0;
+  stopTimers();
+  if (ws) {
+    const old = ws;
+    ws = null;
+    old.onclose = null;
+    old.onerror = null;
+    old.onmessage = null;
+    try { old.close(); } catch { /* */ }
+  }
+  return connectWs();
 }
 
 export function sendWs(msg: WsMessage): boolean {
@@ -228,13 +308,21 @@ export function onWsStatus(handler: (s: WsStatus) => void): () => void {
   };
 }
 
+export function onOnlineCount(handler: (count: number | null) => void): () => void {
+  onlineCountHandlers.push(handler);
+  handler(latestOnlineCount);
+  return () => {
+    onlineCountHandlers = onlineCountHandlers.filter(h => h !== handler);
+  };
+}
+
 export function disconnectWs(): void {
   manualClose = true;
-  if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = null;
-  if (ws) ws.close();
+  stopTimers();
+  if (ws) {
+    try { ws.close(); } catch { /* */ }
+  }
   ws = null;
-  currentUrl = null;
   setStatus('disconnected');
 }
 
@@ -242,66 +330,19 @@ export function isWsConnected(): boolean {
   return ws !== null && ws.readyState === WebSocket.OPEN;
 }
 
-/** Measure HTTP /health round-trip latency (ms) for a given WebSocket server URL. */
-export async function measureServerPing(wsUrl: string): Promise<{ ok: boolean; ms: number | null; connections: number | null }> {
-  const trimmed = wsUrl.trim();
-  if (!trimmed) return { ok: false, ms: null, connections: null };
-  try {
-    const normalized = normalizeWsUrl(trimmed);
-    const base = normalized.replace(/^ws/i, 'http').replace(/\/ws\/?$/, '').replace(/\/+$/, '');
-    const httpUrl = base + '/health';
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const t0 = performance.now();
-    const res = await fetch(httpUrl, { signal: controller.signal, cache: 'no-store' });
-    const ms = Math.round(performance.now() - t0);
-    clearTimeout(timer);
-    if (!res.ok) return { ok: false, ms: null, connections: null };
-    const data = await res.json();
-    return {
-      ok: Boolean(data.ok),
-      ms,
-      connections: typeof data.connections === 'number' ? data.connections : null,
-    };
-  } catch {
-    return { ok: false, ms: null, connections: null };
-  }
-}
-
-/** Number of connected clients on our own WS server (real data, not a guess). */
-export async function getServerOnline(): Promise<number | null> {
-  const url = getWsUrl();
-  if (!url) return null;
-  try {
-    const base = url.replace(/^ws/, 'http').replace(/\/ws\/?$/, '').replace(/\/+$/, '');
-    const httpUrl = base + '/health';
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2000);
-    const res = await fetch(httpUrl, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = await res.json();
-    return typeof data.connections === 'number' ? data.connections : null;
-  } catch { return null; }
-}
-
-/** Build an invite link with the room code (and custom WS address if needed). */
+/** Build a clean invite link with ONLY the room code (never leaks server address!). */
 export function buildInviteLink(code: string): string {
   const url = new URL(window.location.href);
   url.hash = '';
+  url.searchParams.delete('ws');
   url.searchParams.set('room', code);
-  const queryWs = new URLSearchParams(window.location.search).get('ws');
-  let customWs = queryWs;
-  if (!customWs) {
-    try { customWs = localStorage.getItem(WS_URL_STORAGE_KEY); } catch { /* */ }
-  }
-  if (customWs) url.searchParams.set('ws', customWs);
   return url.toString();
 }
 
 /** Update the address bar to reflect the active room (without page reload). */
 export function setRoomInUrl(code: string | null) {
   const url = new URL(window.location.href);
+  url.searchParams.delete('ws');
   if (code) url.searchParams.set('room', code);
   else url.searchParams.delete('room');
   window.history.replaceState({}, '', url.toString());

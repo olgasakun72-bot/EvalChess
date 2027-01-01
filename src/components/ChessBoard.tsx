@@ -173,6 +173,7 @@ export default function ChessBoard({
     x: number;
     y: number;
     active: boolean;
+    isTouch?: boolean;
   } | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [arrowStart, setArrowStart] = useState<string | null>(null);
@@ -569,34 +570,46 @@ export default function ChessBoard({
     const piece = board[row][col];
     if (!piece || piece.color !== turn) return;
     const sq = coordToSq(row, col);
-    setDragPiece({ sq, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false });
+    setDragPiece({ sq, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false, isTouch: false });
   }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, board, turn]);
 
-  // Global listeners so dragging outside the board still works smoothly
+  const handleTouchStart = useCallback((e: React.TouchEvent, row: number, col: number) => {
+    if (disabled || pendingPromotion || e.touches.length !== 1) return;
+    const sq = coordToSq(row, col);
+    // If tapping a legal destination square for an already-selected piece, let tap-to-move handle it cleanly
+    if (selected && legalMoves.includes(sq)) return;
+    const piece = board[row][col];
+    if (!piece || piece.color !== turn) return;
+    const t = e.touches[0];
+    setDragPiece({ sq, startX: t.clientX, startY: t.clientY, x: t.clientX, y: t.clientY, active: false, isTouch: true });
+  }, [disabled, pendingPromotion, selected, legalMoves, board, turn]);
+
+  // Global mouse & touch listeners so dragging works seamlessly on desktop AND mobile phones
   useEffect(() => {
     if (!dragPiece) return;
 
-    const onMouseMove = (e: MouseEvent) => {
-      const dx = e.clientX - dragPiece.startX;
-      const dy = e.clientY - dragPiece.startY;
-      const isActive = dragPiece.active || Math.hypot(dx, dy) > 4;
+    const handleMovePos = (clientX: number, clientY: number) => {
+      const dx = clientX - dragPiece.startX;
+      const dy = clientY - dragPiece.startY;
+      const threshold = dragPiece.isTouch ? 6 : 4;
+      const isActive = dragPiece.active || Math.hypot(dx, dy) > threshold;
       if (isActive && !dragPiece.active) {
         setSelected(dragPiece.sq);
         setLegalMoves(getLegalMovesFrom(dragPiece.sq));
       }
-      setDragPiece(prev => prev ? { ...prev, x: e.clientX, y: e.clientY, active: prev.active || isActive } : null);
+      setDragPiece(prev => prev ? { ...prev, x: clientX, y: clientY, active: prev.active || isActive } : null);
       if (isActive) {
-        setMousePos({ x: e.clientX, y: e.clientY });
-        setDragOver(getSquareFromClient(e.clientX, e.clientY));
+        setMousePos({ x: clientX, y: clientY });
+        setDragOver(getSquareFromClient(clientX, clientY));
       }
     };
 
-    const onMouseUp = (e: MouseEvent) => {
+    const handleFinish = (clientX: number, clientY: number, ctrlKey = false) => {
       if (dragPiece.active) {
-        const targetSq = getSquareFromClient(e.clientX, e.clientY);
+        const targetSq = getSquareFromClient(clientX, clientY);
         const moves = getLegalMovesFrom(dragPiece.sq);
         suppressClickRef.current = true;
-        const wantCalc = allowCalcMode && (e.ctrlKey || ctrlHeld);
+        const wantCalc = allowCalcMode && (ctrlKey || ctrlHeld);
         if (targetSq && targetSq !== dragPiece.sq && moves.includes(targetSq)) {
           attemptMove(dragPiece.sq, targetSq, true, wantCalc);
         }
@@ -608,11 +621,44 @@ export default function ChessBoard({
       setMousePos(null);
     };
 
+    const onMouseMove = (e: MouseEvent) => handleMovePos(e.clientX, e.clientY);
+    const onMouseUp = (e: MouseEvent) => handleFinish(e.clientX, e.clientY, e.ctrlKey);
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!dragPiece.isTouch || e.touches.length === 0) return;
+      e.preventDefault(); // Prevent page scroll while dragging piece on phone
+      const t = e.touches[0];
+      handleMovePos(t.clientX, t.clientY);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!dragPiece.isTouch) return;
+      const t = e.changedTouches[0];
+      if (t) handleFinish(t.clientX, t.clientY, false);
+      else {
+        setDragPiece(null);
+        setDragOver(null);
+        setMousePos(null);
+      }
+    };
+
+    const onTouchCancel = () => {
+      setDragPiece(null);
+      setDragOver(null);
+      setMousePos(null);
+    };
+
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd);
+    window.addEventListener('touchcancel', onTouchCancel);
     return () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
     };
   }, [dragPiece, attemptMove, getSquareFromClient, getLegalMovesFrom, allowCalcMode, ctrlHeld]);
 
@@ -675,6 +721,7 @@ export default function ChessBoard({
               onClick={(e) => handleSquareClick(e, row, col)}
               onContextMenu={(e) => handleContextMenu(e, row, col)}
               onMouseDown={(e) => handleMouseDown(e, row, col)}
+              onTouchStart={(e) => handleTouchStart(e, row, col)}
             >
               {isCaptureHere && (
                 <>
@@ -841,21 +888,22 @@ export default function ChessBoard({
         </div>
       )}
 
-      {/* Dragged piece follows cursor */}
+      {/* Dragged piece follows cursor / finger */}
       {dragPiece?.active && (() => {
         const piece = displayGame.get(dragPiece.sq as ChessJsSquare);
         if (!piece || !boardRef.current) return null;
         const rect = boardRef.current.getBoundingClientRect();
         const sqSize = rect.width / 8;
+        const yOffset = dragPiece.isTouch ? sqSize * 0.9 : sqSize / 2;
         return (
           <div
             className="dragged-piece"
             style={{
               position: 'absolute',
               left: dragPiece.x - rect.left - sqSize / 2,
-              top: dragPiece.y - rect.top - sqSize / 2,
-              width: sqSize,
-              height: sqSize,
+              top: dragPiece.y - rect.top - yOffset,
+              width: dragPiece.isTouch ? sqSize * 1.15 : sqSize,
+              height: dragPiece.isTouch ? sqSize * 1.15 : sqSize,
               pointerEvents: 'none',
               zIndex: 100,
             }}

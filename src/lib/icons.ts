@@ -28,6 +28,7 @@ export type IconName =
   | 'king-black'
   | 'balance'
   | 'globe'
+  | 'lock'
   | 'swords'
   | 'clock'
   | 'copy'
@@ -180,6 +181,13 @@ export const ICON_URLS: Record<IconName, string> = {
       <circle cx="12" cy="12" r="8.5" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.8"/>
       <ellipse cx="12" cy="12" rx="4" ry="8.5" stroke="#3B82F6" stroke-width="1.5"/>
       <path d="M3.8 9.2h16.4M3.8 14.8h16.4" stroke="#3B82F6" stroke-width="1.4"/>
+    </svg>
+  `),
+  lock: svgDataUrl(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+      <rect x="5" y="10.5" width="14" height="10" rx="2.5" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.8"/>
+      <path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7" stroke="#4F46E5" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="12" cy="15.2" r="1.4" fill="#4F46E5"/>
     </svg>
   `),
   swords: svgDataUrl(`

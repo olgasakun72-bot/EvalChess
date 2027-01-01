@@ -85,6 +85,19 @@ function publicPlayer(p) {
   };
 }
 
+function liveTimersOf(room) {
+  const timers = [room.timers[0], room.timers[1]];
+  if (roomStatus(room) === 'playing' && room.moves.length > 0 && !room.result && room.lastTickAt) {
+    const active = getActivePlayer(room);
+    if (active?.side) {
+      const elapsed = Math.max(0, Math.floor((Date.now() - room.lastTickAt) / 1000));
+      const idx = teamOfSide(active.side);
+      timers[idx] = Math.max(0, timers[idx] - elapsed);
+    }
+  }
+  return timers;
+}
+
 function serializeRoom(room, recipientId = null) {
   return {
     roomId: room.id,
@@ -96,7 +109,7 @@ function serializeRoom(room, recipientId = null) {
     players: room.players.map(publicPlayer),
     activePlayerId: getActivePlayer(room)?.id ?? null,
     myPlayerId: recipientId,
-    timers: room.timers,
+    timers: liveTimersOf(room),
     status: roomStatus(room),
     result: room.result,
     reason: room.reason ?? null,
@@ -255,6 +268,14 @@ export class EvalChessHub extends DurableObject {
     }
   }
 
+  broadcastOnlineCount() {
+    const sockets = this.ctx.getWebSockets();
+    const payload = JSON.stringify({ type: 'online_count', count: sockets.length });
+    for (const ws of sockets) {
+      try { ws.send(payload); } catch { /* socket closed */ }
+    }
+  }
+
   async ensureAlarm() {
     const hasActiveWork = [...this.rooms.values()].some(r =>
       (roomStatus(r) === 'playing' && r.moves.length > 0 && !r.result) ||
@@ -373,12 +394,13 @@ export class EvalChessHub extends DurableObject {
       this.ctx.acceptWebSocket(server);
       this.setAttachment(server, { ip, roomId: null, playerId: null });
       this.send(server, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
+      this.broadcastOnlineCount();
 
       return new Response(null, { status: 101, webSocket: client });
     }
 
     return new Response(
-      '<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>EvalChess Cloudflare WS</title></head><body style="font-family:sans-serif;padding:40px"><h2>♛ EvalChess Cloudflare WebSocket-сервер работает</h2><p>Откройте игру на GitHub Pages и вставьте этот адрес (<code>wss://...</code>) в ⚙ Настройки.</p></body></html>',
+      '<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>EvalChess WS</title></head><body style="font-family:sans-serif;padding:40px"><h2>♛ EvalChess Sync Service</h2><p>Online.</p></body></html>',
       { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', ...CORS_HEADERS } },
     );
   }
@@ -388,7 +410,20 @@ export class EvalChessHub extends DurableObject {
     try { msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); }
     catch { return this.send(ws, { type: 'error', message: 'Неверный формат сообщения' }); }
 
+    // Ultra-fast keepalive without touching SQLite
+    if (msg.type === 'ping') {
+      return this.send(ws, { type: 'pong' });
+    }
+
     const att = this.getAttachment(ws);
+    if (msg.type === 'sync_room') {
+      const room = att.roomId && this.rooms.get(att.roomId);
+      if (room && att.playerId) {
+        this.send(ws, { type: 'room_state', ...serializeRoom(room, att.playerId) });
+      }
+      return;
+    }
+
     const ip = att.ip || 'unknown';
     const account = await this.getOrCreateAccount(ip);
 
@@ -471,16 +506,21 @@ export class EvalChessHub extends DurableObject {
           }
           const maxPlayers = room.mode === '2v2' ? 4 : 2;
 
-          // Reconnect to existing seat
+          // Reconnect to existing seat (detach any stale duplicate socket for same playerId first)
           const existing = msg.playerId && room.players.find(p => p.id === msg.playerId && !p.isBot);
           if (existing) {
+            for (const { ws: oldWs, att: oldAtt } of this.socketsInRoom(room.id)) {
+              if (oldWs !== ws && oldAtt.playerId === existing.id) {
+                this.setAttachment(oldWs, { ip: oldAtt.ip, roomId: null, playerId: null });
+              }
+            }
             existing.connected = true;
             existing.disconnectedAt = null;
             existing.name = account.name;
             existing.color = account.color;
             this.saveRoom(room);
             this.setAttachment(ws, { ip, roomId: room.id, playerId: existing.id });
-            this.broadcastState(room, 'player_joined');
+            this.broadcastState(room, 'room_state');
             break;
           }
 
@@ -559,6 +599,7 @@ export class EvalChessHub extends DurableObject {
 
           const isBotController = active.isBot && room.botOwnerId === me.id && msg.byBot === true;
           if (active.id !== me.id && !isBotController) {
+            this.send(ws, { type: 'room_state', ...serializeRoom(room, me.id) });
             return this.send(ws, { type: 'error', message: 'Сейчас не ваш ход' });
           }
 
@@ -574,6 +615,7 @@ export class EvalChessHub extends DurableObject {
             move = null;
           }
           if (!move) {
+            this.send(ws, { type: 'room_state', ...serializeRoom(room, me.id) });
             return this.send(ws, { type: 'error', message: 'Нелегальный ход' });
           }
 
@@ -794,10 +836,12 @@ export class EvalChessHub extends DurableObject {
 
   webSocketClose(ws) {
     this.detachSocket(ws);
+    this.broadcastOnlineCount();
   }
 
   webSocketError(ws) {
     this.detachSocket(ws);
+    this.broadcastOnlineCount();
   }
 }
 

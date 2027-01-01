@@ -1627,11 +1627,11 @@ export function chooseBotMoveAsync(
 
   return new Promise(resolve => {
     const id = ++workerReqId;
-    const onMessage = (ev: MessageEvent<{ id: number; move: BotMoveChoice | null }>) => {
+    const onMessage = (ev: MessageEvent<{ id: number; move?: BotMoveChoice | null }>) => {
       if (ev.data?.id !== id) return;
       worker.removeEventListener('message', onMessage);
       worker.removeEventListener('error', onError);
-      resolve(ev.data.move);
+      resolve(ev.data.move ?? null);
     };
     const onError = () => {
       worker.removeEventListener('message', onMessage);
@@ -1641,7 +1641,65 @@ export function chooseBotMoveAsync(
     };
     worker.addEventListener('message', onMessage);
     worker.addEventListener('error', onError);
-    worker.postMessage({ id, fen, difficulty });
+    worker.postMessage({ id, kind: 'bot', fen, difficulty });
+  });
+}
+
+/** Run live position evaluation off the main thread in the shared Web Worker (0ms UI lag!) */
+export function evaluatePositionAsync(fen: string, depth = 2): Promise<EvalResult> {
+  const worker = getBotWorker();
+  if (!worker) {
+    return new Promise(resolve => setTimeout(() => resolve(evaluatePositionWithBestMove(fen, depth)), 0));
+  }
+
+  return new Promise(resolve => {
+    const id = ++workerReqId;
+    const onMessage = (ev: MessageEvent<{ id: number; result?: EvalResult | null }>) => {
+      if (ev.data?.id !== id) return;
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      resolve(ev.data.result || evaluatePositionWithBestMove(fen, depth));
+    };
+    const onError = () => {
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      resolve(evaluatePositionWithBestMove(fen, depth));
+    };
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onError);
+    worker.postMessage({ id, kind: 'eval_pos', fen, depth });
+  });
+}
+
+/** Dispatch any move-analysis job to the shared Web Worker */
+export function dispatchWorkerEvalMove<T>(
+  fenBefore: string,
+  from: string,
+  to: string,
+  promotion: string | undefined,
+  fallback: () => T,
+): Promise<T> {
+  const worker = getBotWorker();
+  if (!worker) {
+    return new Promise(resolve => setTimeout(() => resolve(fallback()), 0));
+  }
+
+  return new Promise(resolve => {
+    const id = ++workerReqId;
+    const onMessage = (ev: MessageEvent<{ id: number; result?: T | null }>) => {
+      if (ev.data?.id !== id) return;
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      resolve(ev.data.result ?? fallback());
+    };
+    const onError = () => {
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      resolve(fallback());
+    };
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onError);
+    worker.postMessage({ id, kind: 'eval_move', fenBefore, from, to, promotion });
   });
 }
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import {
   recordPageView,
   recordTodayVisit,
@@ -6,7 +6,7 @@ import {
   getTodayViews,
   updatePeak,
 } from '../lib/counter';
-import { getServerOnline } from '../lib/ws';
+import { onOnlineCount } from '../lib/ws';
 
 export default function VisitorCounter() {
   const [pageViews, setPageViews] = useState(0);
@@ -15,27 +15,29 @@ export default function VisitorCounter() {
   const [online, setOnline] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const refresh = useCallback(async () => {
-    try {
-      const [views, today, serverOnline] = await Promise.all([
-        getPageViews(),
-        getTodayViews(),
-        getServerOnline(),
-      ]);
-      setPageViews(views);
-      setTodayViews(today);
-      setPeak(updatePeak(today));
-      setOnline(serverOnline);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    recordPageView().then(recordTodayVisit).then(refresh);
-    const interval = setInterval(refresh, 30_000);
-    return () => clearInterval(interval);
-  }, [refresh]);
+    // Subscribe to real-time WebSocket online count pushes — ZERO periodic /health polling!
+    const offOnline = onOnlineCount(setOnline);
+
+    let cancelled = false;
+    recordPageView()
+      .then(recordTodayVisit)
+      .then(async () => {
+        const [views, today] = await Promise.all([getPageViews(), getTodayViews()]);
+        if (cancelled) return;
+        setPageViews(views);
+        setTodayViews(today);
+        setPeak(updatePeak(today));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      offOnline();
+    };
+  }, []);
 
   const format = (n: number): string => {
     if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
@@ -48,7 +50,7 @@ export default function VisitorCounter() {
       <div className="visitor-counter__item">
         <div className="visitor-counter__dot visitor-counter__dot--online" />
         <div>
-          <div className="visitor-counter__value">{loading ? '—' : online === null ? '—' : format(online)}</div>
+          <div className="visitor-counter__value">{online === null ? '—' : format(online)}</div>
           <div className="visitor-counter__label">онлайн</div>
         </div>
       </div>

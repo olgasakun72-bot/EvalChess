@@ -404,6 +404,15 @@ setInterval(() => {
   }
 }, 1000);
 
+function broadcastOnlineCount() {
+  const payload = JSON.stringify({ type: 'online_count', count: wss.clients.size });
+  for (const client of wss.clients) {
+    if (client.readyState === 1) {
+      try { client.send(payload); } catch { /* */ }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Message handling
 // ---------------------------------------------------------------------------
@@ -414,11 +423,22 @@ wss.on('connection', (ws, req) => {
   console.log(`[WS] connected ${ip} as ${account.name}`);
 
   send(ws, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
+  broadcastOnlineCount();
 
   ws.on('message', (data) => {
     let msg;
     try { msg = JSON.parse(data.toString()); }
     catch { return send(ws, { type: 'error', message: 'Неверный формат сообщения' }); }
+
+    if (msg.type === 'ping') return send(ws, { type: 'pong' });
+    if (msg.type === 'sync_room') {
+      const session = ws.session;
+      const room = session && rooms.get(session.roomId);
+      if (room && session.playerId) {
+        send(ws, { type: 'room_state', ...serializeRoom(room, session.playerId) });
+      }
+      return;
+    }
 
     try {
       switch (msg.type) {
@@ -796,5 +816,6 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     console.log(`[WS] disconnected ${ip}`);
     detachPlayer(ws);
+    broadcastOnlineCount();
   });
 });
