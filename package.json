@@ -10,6 +10,7 @@
     "server": "node server/server.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
     "@types/ws": "^8.18.2",
     "chess.js": "^1.0.0",
     "lucide-react": "^0.469.0",
