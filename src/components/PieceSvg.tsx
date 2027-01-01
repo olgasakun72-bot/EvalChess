@@ -1,6 +1,6 @@
 import {
   PIECE_FILL,
-  PIECE_STROKE,
+  PIECE_DETAIL,
   getPieceGeometry,
   getPieceLabel,
 } from '../lib/pieces';
@@ -11,13 +11,13 @@ interface PieceSvgProps {
   className?: string;
 }
 
-/** Renders a chess piece as a crisp inline SVG on both light and dark squares. */
+/** Renders a borderless inline SVG chess piece with subtle interior details. */
 export default function PieceSvg({ color, type, className }: PieceSvgProps) {
   const geom = getPieceGeometry(color, type);
   if (!geom) return null;
 
   const fill = PIECE_FILL[color as 'w' | 'b'];
-  const stroke = PIECE_STROKE[color as 'w' | 'b'];
+  const detail = PIECE_DETAIL[color as 'w' | 'b'];
 
   return (
     <svg
@@ -27,30 +27,36 @@ export default function PieceSvg({ color, type, className }: PieceSvgProps) {
       role="img"
       aria-label={getPieceLabel({ color, type } as any)}
     >
-      {geom.body.map((d, i) => (
+      {geom.silhouetteLines.map((d, i) => (
         <path
-          key={`b${i}`}
-          d={d}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      ))}
-      {geom.dots.map(([cx, cy, r], i) => (
-        <circle key={`d${i}`} cx={cx} cy={cy} r={r} fill={stroke} stroke="none" />
-      ))}
-      {geom.lines.map((d, i) => (
-        <path
-          key={`l${i}`}
+          key={`sl${i}`}
           d={d}
           fill="none"
-          stroke={stroke}
-          strokeWidth="1.6"
+          stroke={fill}
+          strokeWidth="2.4"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
+      ))}
+      {geom.silhouetteDots.map(([cx, cy, r], i) => (
+        <circle key={`sd${i}`} cx={cx} cy={cy} r={r} fill={fill} stroke="none" />
+      ))}
+      {geom.body.map((d, i) => (
+        <path key={`b${i}`} d={d} fill={fill} stroke="none" />
+      ))}
+      {geom.detailLines.map((d, i) => (
+        <path
+          key={`dl${i}`}
+          d={d}
+          fill="none"
+          stroke={detail}
+          strokeWidth="1.35"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+      {geom.detailDots.map(([cx, cy, r], i) => (
+        <circle key={`dd${i}`} cx={cx} cy={cy} r={r} fill={detail} stroke="none" />
       ))}
     </svg>
   );

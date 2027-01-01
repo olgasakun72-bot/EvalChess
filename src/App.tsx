@@ -7,6 +7,7 @@ import EvalSection from './components/EvalSection';
 import ChatPanel from './components/ChatPanel';
 import GameArchive from './components/GameArchive';
 import CreateRoomModal from './components/CreateRoomModal';
+import SettingsModal from './components/SettingsModal';
 import VisitorCounter from './components/VisitorCounter';
 import ErrorBoundary from './components/ErrorBoundary';
 import Puzzles from './components/Puzzles';
@@ -23,7 +24,7 @@ import {
 } from './lib/ws';
 import type {
   Player, ServerMove, ChatMessage, Arrow, EvalState,
-  ArchivedGame, GameMode, RoomState, PieceColor,
+  ArchivedGame, GameMode, RoomState, PieceColor, SidePreference,
 } from './lib/types';
 
 type AppMode = 'play' | 'puzzles' | 'trainer';
@@ -31,6 +32,23 @@ type AppMode = 'play' | 'puzzles' | 'trainer';
 const ARCHIVES_KEY = 'evalchess_archives';
 const PROFILE_KEY = 'evalchess_profile';
 const ACTIVE_ROOM_KEY = 'evalchess_active_room';
+const PREFS_KEY = 'evalchess_prefs';
+
+function loadPrefs(): { showCoordinates: boolean; defaultSide: SidePreference } {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return { showCoordinates: true, defaultSide: 'random' };
+    const parsed = JSON.parse(raw);
+    const side: SidePreference = parsed.defaultSide === 'w' || parsed.defaultSide === 'b' ? parsed.defaultSide : 'random';
+    return { showCoordinates: parsed.showCoordinates !== false, defaultSide: side };
+  } catch {
+    return { showCoordinates: true, defaultSide: 'random' };
+  }
+}
+
+function savePrefs(prefs: { showCoordinates: boolean; defaultSide: SidePreference }) {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* */ }
+}
 
 function readSavedRoom(): { code: string; playerId: string } | null {
   try {
@@ -67,6 +85,11 @@ function timersFromControl(timeControl: string): [number, number] {
   const m = /^(\d+)/.exec(timeControl);
   const seconds = (m ? Number(m[1]) : 10) * 60;
   return [seconds, seconds];
+}
+
+function resolveSide(pref: SidePreference): PieceColor {
+  if (pref === 'w' || pref === 'b') return pref;
+  return Math.random() < 0.5 ? 'w' : 'b';
 }
 
 function activePlayerOf(room: RoomState | null | undefined): Player | null {
@@ -110,14 +133,20 @@ function applyOfflineMove(room: RoomState, from: string, to: string, promotion?:
   } catch { return null; }
 }
 
-function createOfflineRoom(profile: { name: string; color: string }, mode: GameMode, timeControl: string): RoomState {
+function createOfflineRoom(
+  profile: { name: string; color: string },
+  mode: GameMode,
+  timeControl: string,
+  preferredSide: SidePreference = 'random',
+): RoomState {
   const [w, b] = timersFromControl(timeControl);
+  const mySide = resolveSide(preferredSide);
   const me: Player = {
     id: 'local-me',
     name: profile.name || 'Вы',
     color: profile.color,
-    side: 'w',
-    team: 0,
+    side: mySide,
+    team: mySide === 'w' ? 0 : 1,
     seat: 0,
     isAdmin: true,
     isBot: false,
@@ -131,7 +160,7 @@ function createOfflineRoom(profile: { name: string; color: string }, mode: GameM
     fen: new Chess().fen(),
     moves: [],
     players: [me],
-    activePlayerId: me.id,
+    activePlayerId: mySide === 'w' ? me.id : null,
     myPlayerId: me.id,
     timers: [w, b],
     status: 'waiting',
@@ -153,15 +182,16 @@ function AppInner() {
   const [appMode, setAppMode] = useState<AppMode>('play');
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
   const [profile, setProfile] = useState(loadLocalProfile);
+  const [prefs, setPrefs] = useState(loadPrefs);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [offlineRoom, setOfflineRoom] = useState<RoomState | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [arrows, setArrows] = useState<Arrow[]>([]);
   const [evalState, setEvalState] = useState<EvalState | null>(null);
   const [joinCode, setJoinCode] = useState(() => new URLSearchParams(window.location.search).get('room') || '');
-  const [joinMessage, setJoinMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showServerSetup, setShowServerSetup] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [wsUrlInput, setWsUrlInput] = useState(() => getWsUrl() || '');
   const [rightTab, setRightTab] = useState<'moves' | 'chat'>('moves');
   const [reviewIndex, setReviewIndex] = useState(-1);
@@ -172,7 +202,18 @@ function AppInner() {
   const roomIdRef = useRef<string | null>(null);
   const archivedResultRef = useRef<string | null>(null);
   const manualLeaveRef = useRef(false);
-  const createDefaultsRef = useRef<{ mode: GameMode; timeControl: string }>({ mode: '1v1', timeControl: '10+5' });
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const createDefaultsRef = useRef<{ mode: GameMode; timeControl: string; preferredSide: SidePreference }>({
+    mode: '1v1',
+    timeControl: '10+5',
+    preferredSide: loadPrefs().defaultSide,
+  });
+
+  const notify = useCallback((text: string, error = false) => {
+    setToast({ text, error });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+  }, []);
 
   const effectiveRoom = room || offlineRoom;
   const isOnline = wsStatus === 'connected' && room !== null;
@@ -204,7 +245,6 @@ function AppInner() {
         setOfflineRoom(null);
         setRoom(msg);
         setReviewIndex(-1);
-        setJoinMessage(null);
         if (msg.myPlayerId) saveRoom(msg.code, msg.myPlayerId);
         if (isNewRoom || new URLSearchParams(window.location.search).get('room') !== msg.code) {
           setRoomInUrl(msg.code);
@@ -256,18 +296,16 @@ function AppInner() {
         break;
       }
       case 'error': {
-        setJoinMessage({ text: msg.message, error: true });
+        notify(msg.message, true);
         break;
       }
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     const offMsg = onWsMessage(handleServerMessage);
     const offStatus = onWsStatus((status) => {
       setWsStatus(status);
-      if (status === 'error') setShowServerSetup(true);
-      // Rejoin/resume on every successful connection (including auto-reconnect)
       if (status === 'connected' && !manualLeaveRef.current) {
         const urlCode = new URLSearchParams(window.location.search).get('room');
         const saved = readSavedRoom();
@@ -283,14 +321,14 @@ function AppInner() {
             type: 'create_room',
             mode: createDefaultsRef.current.mode,
             timeControl: createDefaultsRef.current.timeControl,
+            preferredSide: createDefaultsRef.current.preferredSide,
           });
         }
       }
     });
 
     const url = getWsUrl();
-    if (url) connectWs(url).catch(() => { /* status already updated */ });
-    else setShowServerSetup(true);
+    if (url) connectWs(url).catch(() => { /* status indicator in top bar */ });
 
     return () => {
       offMsg();
@@ -429,11 +467,15 @@ function AppInner() {
   // -------------------------------------------------------------------------
   // Actions
   // -------------------------------------------------------------------------
-  const handleCreateRoom = useCallback((mode: GameMode, timeControl: string, nickname?: string) => {
-    createDefaultsRef.current = { mode, timeControl };
+  const handleCreateRoom = useCallback((
+    mode: GameMode,
+    timeControl: string,
+    nickname?: string,
+    preferredSide: SidePreference = prefs.defaultSide,
+  ) => {
+    createDefaultsRef.current = { mode, timeControl, preferredSide };
     manualLeaveRef.current = false;
     setShowCreateModal(false);
-    setJoinMessage(null);
     setReviewIndex(-1);
     setReplayGame(null);
     setAppMode('play');
@@ -446,37 +488,42 @@ function AppInner() {
       roomIdRef.current = null;
       setRoom(null);
       setOfflineRoom(null);
-      sendWs({ type: 'create_room', mode, timeControl });
+      sendWs({ type: 'create_room', mode, timeControl, preferredSide });
     } else {
-      const local = createOfflineRoom({ ...profile, name: nickname || profile.name }, mode, timeControl);
+      const local = createOfflineRoom(
+        { ...profile, name: nickname || profile.name },
+        mode,
+        timeControl,
+        preferredSide,
+      );
       roomIdRef.current = null;
       setRoom(null);
       setRoomInUrl(null);
       clearSavedRoom();
       setOfflineRoom(local);
-      setJoinMessage({ text: 'Сервер не подключён: запущена локальная игра с ботом', error: false });
+      notify('Сервер не подключён — запущена локальная партия');
     }
-  }, [profile]);
+  }, [profile, prefs.defaultSide, notify]);
 
   const handleJoinRoom = useCallback((rawCode?: string) => {
     const code = (rawCode ?? joinCode).trim().toUpperCase();
     if (!code) {
-      setJoinMessage({ text: 'Введите код комнаты', error: true });
+      notify('Введите код комнаты', true);
       return;
     }
     if (code.length < 6) {
-      setJoinMessage({ text: 'Код должен содержать 6 символов', error: true });
+      notify('Код должен содержать 6 символов', true);
       return;
     }
     if (!isWsConnected()) {
-      setShowServerSetup(true);
-      setJoinMessage({ text: 'Для входа в комнату нужно подключение к серверу', error: true });
+      setShowSettingsModal(true);
+      notify('Для входа в комнату подключите сервер в настройках', true);
       return;
     }
     manualLeaveRef.current = false;
-    setJoinMessage({ text: `Подключаемся к ${code}…`, error: false });
+    notify(`Подключаемся к ${code}…`);
     sendWs({ type: 'join_room', roomId: code });
-  }, [joinCode]);
+  }, [joinCode, notify]);
 
   const handleLeaveRoom = useCallback(() => {
     manualLeaveRef.current = true;
@@ -489,7 +536,6 @@ function AppInner() {
     }
     clearSavedRoom();
     setRoomInUrl(null);
-    setJoinMessage(null);
   }, []);
 
   const handleConnectToServer = useCallback((url: string) => {
@@ -498,8 +544,24 @@ function AppInner() {
     setWsUrlInput(trimmed);
     setWsUrl(trimmed);
     manualLeaveRef.current = false;
-    connectWs(trimmed).catch(() => { /* status shown in UI */ });
-  }, []);
+    notify('Подключаемся к серверу…');
+    connectWs(trimmed)
+      .then(() => notify('Сервер подключён'))
+      .catch(() => notify('Не удалось подключиться к серверу', true));
+  }, [notify]);
+
+  const handleResetServer = useCallback(() => {
+    clearWsUrl();
+    disconnectWs();
+    const url = getWsUrl();
+    setWsUrlInput(url || '');
+    manualLeaveRef.current = false;
+    if (url) {
+      connectWs(url)
+        .then(() => notify('Подключено к серверу по умолчанию'))
+        .catch(() => notify('Сервер по умолчанию не ответил', true));
+    }
+  }, [notify]);
 
   const handleMove = useCallback((from: string, to: string, promotion?: string): boolean => {
     if (!effectiveRoom || reviewIndex >= 0) return false;
@@ -525,24 +587,25 @@ function AppInner() {
       return;
     }
     setOfflineRoom(prev => {
-      const base = prev || createOfflineRoom(profile, '1v1', '10+5');
+      const base = prev || createOfflineRoom(profile, '1v1', '10+5', prefs.defaultSide);
       if (base.players.length > 1) return base;
+      const botSide: PieceColor = base.players[0].side === 'w' ? 'b' : 'w';
       const bot: Player = {
         id: 'local-bot',
         name: 'Бот EvalChess',
         color: '#64748B',
-        side: 'w',
-        team: 1,
+        side: botSide,
+        team: botSide === 'w' ? 0 : 1,
         seat: 0,
         isAdmin: false,
         isBot: true,
         connected: true,
       };
-      bot.side = base.players[0].side === 'w' ? 'b' : 'w';
-      bot.team = bot.side === 'w' ? 0 : 1;
-      return { ...base, players: [...base.players, bot], status: 'playing' };
+      const players = [...base.players, bot];
+      const whitePlayer = players.find(p => p.side === 'w');
+      return { ...base, players, activePlayerId: whitePlayer?.id || null, status: 'playing' };
     });
-  }, [room, profile]);
+  }, [room, profile, prefs.defaultSide]);
 
   const handleAssignPlayers = useCallback((assignments: { playerId: string; side: PieceColor; seat: number }[]) => {
     sendWs({ type: 'assign_players', assignments });
@@ -577,12 +640,13 @@ function AppInner() {
     if (isWsConnected()) sendWs({ type: 'draw_arrow', from, to, color: arrow.color });
   }, [mySide]);
 
-  const handleSaveNickname = useCallback(() => {
-    const name = nicknameInput.trim();
+  const handleSaveNickname = useCallback((overrideName?: string) => {
+    const name = (overrideName ?? nicknameInput).trim();
     if (name.length < 2) {
-      setJoinMessage({ text: 'Имя должно содержать минимум 2 символа', error: true });
+      notify('Имя должно содержать минимум 2 символа', true);
       return;
     }
+    setNicknameInput(name);
     if (isWsConnected()) {
       sendWs({ type: 'update_profile', name });
     } else {
@@ -594,16 +658,25 @@ function AppInner() {
         players: prev.players.map(p => p.id === prev.myPlayerId ? { ...p, name } : p),
       } : null);
     }
-    setJoinMessage({ text: 'Ник сохранён для вашего IP', error: false });
-  }, [nicknameInput, profile]);
+    notify('Ник сохранён для вашего IP');
+  }, [nicknameInput, profile, notify]);
+
+  const updatePrefs = useCallback((patch: Partial<{ showCoordinates: boolean; defaultSide: SidePreference }>) => {
+    setPrefs(prev => {
+      const next = { ...prev, ...patch };
+      savePrefs(next);
+      createDefaultsRef.current.preferredSide = next.defaultSide;
+      return next;
+    });
+  }, []);
 
   const copyInvite = useCallback(() => {
     if (!effectiveRoom) return;
     const link = isOnline ? buildInviteLink(effectiveRoom.code) : window.location.href;
     navigator.clipboard.writeText(link)
-      .then(() => setJoinMessage({ text: 'Ссылка-приглашение скопирована', error: false }))
-      .catch(() => setJoinMessage({ text: link, error: false }));
-  }, [effectiveRoom, isOnline]);
+      .then(() => notify('Ссылка-приглашение скопирована'))
+      .catch(() => notify(link));
+  }, [effectiveRoom, isOnline, notify]);
 
   // -------------------------------------------------------------------------
   // Derived board / player display
@@ -670,20 +743,20 @@ function AppInner() {
       : effectiveRoom.result === 'white_wins' ? 'Победа белых' : 'Победа чёрных'
     : null;
 
-  const serverBanner = wsStatus === 'connected'
-    ? null
+  const serverTitle = wsStatus === 'connected'
+    ? 'Сервер подключён — открыть настройки'
     : wsStatus === 'connecting'
-      ? 'Подключаемся к серверу синхронизации…'
-      : 'Сервер синхронизации не подключён — доступна локальная игра с ботом';
+      ? 'Подключаемся к серверу… — открыть настройки'
+      : 'Сервер не подключён — открыть настройки';
 
   return (
     <div className="app">
-      {/* Top Bar */}
+      {/* Fixed-height Top Bar (never shifts layout) */}
       <div className="top-bar">
         <div className="top-bar__left">
           <div className="top-bar__logo">♛ EvalChess</div>
           <div className="top-bar__mode">
-            {effectiveRoom?.mode === '2v2' ? 'Дуэль на четверых' : 'Классика 1×1'}
+            {effectiveRoom?.mode === '2v2' ? '2×2' : '1×1'}
           </div>
           <div className="top-bar__control">{effectiveRoom?.timeControl || '10+5'}</div>
           <VisitorCounter />
@@ -708,58 +781,28 @@ function AppInner() {
             <div className="segmented">
               <button
                 className={`btn btn--sm ${(effectiveRoom?.mode || '1v1') === '1v1' ? 'btn--primary' : 'btn--ghost'}`}
-                onClick={() => handleCreateRoom('1v1', effectiveRoom?.timeControl || '10+5')}
+                onClick={() => handleCreateRoom('1v1', effectiveRoom?.timeControl || '10+5', undefined, prefs.defaultSide)}
               >1 × 1</button>
               <button
                 className={`btn btn--sm ${effectiveRoom?.mode === '2v2' ? 'btn--primary' : 'btn--ghost'}`}
-                onClick={() => handleCreateRoom('2v2', effectiveRoom?.timeControl || '10+5')}
+                onClick={() => handleCreateRoom('2v2', effectiveRoom?.timeControl || '10+5', undefined, prefs.defaultSide)}
               >2 × 2</button>
             </div>
           )}
 
-          <button className="btn btn--secondary" onClick={() => setShowServerSetup(v => !v)}>
+          <button
+            className="btn btn--secondary btn--settings"
+            onClick={() => setShowSettingsModal(true)}
+            title={serverTitle}
+          >
             <span className={`conn-dot conn-dot--${wsStatus}`} />
-            {wsStatus === 'connected' ? 'Сервер онлайн' : 'Настроить сервер'}
+            ⚙ Настройки
           </button>
           <button className="btn btn--primary" onClick={() => setShowCreateModal(true)}>
             Новая партия
           </button>
         </div>
       </div>
-
-      {serverBanner && wsStatus === 'connecting' && (
-        <div className="info-banner info-banner--warn">{serverBanner}</div>
-      )}
-      {showServerSetup && wsStatus !== 'connecting' && (
-        <div className="server-setup">
-          <div>
-            <strong>Сервер синхронизации (без Supabase)</strong>
-            <div className="server-setup__desc">
-              Сайт на GitHub Pages статический, поэтому для игры с другим человеком нужен
-              адрес нашего WebSocket-сервера (<code>node server/server.mjs</code>).
-              Адрес также можно передать в ссылке через <code>?ws=wss://...</code>.
-            </div>
-          </div>
-          <div className="server-setup__form">
-            <input
-              value={wsUrlInput}
-              onChange={e => setWsUrlInput(e.target.value)}
-              placeholder="ws://localhost:3001"
-            />
-            <button className="btn btn--sm btn--primary" onClick={() => handleConnectToServer(wsUrlInput)}>
-              Подключиться
-            </button>
-            {wsStatus === 'connected' && (
-              <button className="btn btn--sm btn--secondary" onClick={() => {
-                clearWsUrl();
-                disconnectWs();
-                const url = getWsUrl();
-                if (url) connectWs(url).catch(() => {});
-              }}>Сбросить</button>
-            )}
-          </div>
-        </div>
-      )}
 
       {appMode === 'puzzles' && <Puzzles onClose={() => setAppMode('play')} />}
       {appMode === 'trainer' && <Trainer onClose={() => setAppMode('play')} />}
@@ -791,71 +834,34 @@ function AppInner() {
                   onArrowDraw={handleArrowDraw}
                   playerColor={playerColor}
                   lastMove={lastMove}
+                  coordinates={prefs.showCoordinates}
                 />
 
-                {waitingMode && (
-                  <div className="waiting-banner">
-                    {!effectiveRoom ? (
-                      <>
-                        <div className="waiting-banner__title">Вы не в комнате</div>
-                        <div className="waiting-banner__desc">
-                          Создайте новую партию, войдите по коду справа или сыграйте с ботом.
-                        </div>
-                        <div className="waiting-banner__actions">
-                          <button className="btn btn--sm btn--primary" onClick={() => setShowCreateModal(true)}>
-                            Создать партию
-                          </button>
-                          <button className="btn btn--sm btn--secondary" onClick={handlePlayWithBot}>
-                            Играть с ботом
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="waiting-banner__title">
-                          {is2v2
-                            ? `⏳ Ожидаем игроков (${effectiveRoom.players.length}/4)`
-                            : '⏳ Ожидаем соперника'}
-                        </div>
-                        <div className="waiting-banner__desc">
-                          Отправьте ссылку-приглашение другу. Как только он зайдёт,
-                          доска и данные игрока обновятся автоматически.
-                        </div>
-                        <div className="waiting-banner__actions">
-                          <button className="btn btn--sm btn--primary" onClick={copyInvite}>
-                            Скопировать ссылку
-                          </button>
-                          {!is2v2 && (
-                            <button className="btn btn--sm btn--secondary" onClick={handlePlayWithBot}>
-                              Играть с ботом
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-
                 {reviewIndex >= 0 && (
-                  <div className="review-banner">
-                    Просмотр хода {reviewIndex + 1}
+                  <div className="board-overlay-pill board-overlay-pill--review">
+                    <span>Просмотр хода {reviewIndex + 1}</span>
                     <button className="btn btn--sm btn--secondary" onClick={() => setReviewIndex(-1)}>
-                      Вернуться к партии
+                      Вернуться
                     </button>
                   </div>
                 )}
 
                 {resultText && (
-                  <div className="result-banner">
+                  <div className="board-overlay-pill board-overlay-pill--result">
                     <strong>{resultText}</strong>
-                    <button className="btn btn--sm btn--secondary" onClick={() => handleCreateRoom(effectiveRoom!.mode, effectiveRoom!.timeControl)}>
+                    <button
+                      className="btn btn--sm btn--primary"
+                      onClick={() => handleCreateRoom(effectiveRoom!.mode, effectiveRoom!.timeControl, undefined, prefs.defaultSide)}
+                    >
                       Новая партия
                     </button>
                   </div>
                 )}
 
-                {activePlayer?.isBot && !resultText && (
-                  <div className="bot-thinking">Бот думает…</div>
+                {activePlayer?.isBot && !resultText && reviewIndex === -1 && (
+                  <div className="board-overlay-pill board-overlay-pill--bot">
+                    Бот думает…
+                  </div>
                 )}
               </div>
 
@@ -872,6 +878,49 @@ function AppInner() {
                   />
                 ))}
               </div>
+
+              {waitingMode && (
+                <div className="waiting-banner">
+                  {!effectiveRoom ? (
+                    <>
+                      <div className="waiting-banner__title">Вы не в комнате</div>
+                      <div className="waiting-banner__desc">
+                        Создайте новую партию, войдите по коду справа или сыграйте с ботом.
+                      </div>
+                      <div className="waiting-banner__actions">
+                        <button className="btn btn--sm btn--primary" onClick={() => setShowCreateModal(true)}>
+                          Создать партию
+                        </button>
+                        <button className="btn btn--sm btn--secondary" onClick={handlePlayWithBot}>
+                          Играть с ботом
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="waiting-banner__title">
+                        {is2v2
+                          ? `⏳ Ожидаем игроков (${effectiveRoom.players.length}/4)`
+                          : '⏳ Ожидаем соперника'}
+                      </div>
+                      <div className="waiting-banner__desc">
+                        Отправьте ссылку-приглашение другу. Как только он зайдёт,
+                        доска и данные игрока обновятся автоматически.
+                      </div>
+                      <div className="waiting-banner__actions">
+                        <button className="btn btn--sm btn--primary" onClick={copyInvite}>
+                          Скопировать ссылку
+                        </button>
+                        {!is2v2 && (
+                          <button className="btn btn--sm btn--secondary" onClick={handlePlayWithBot}>
+                            Играть с ботом
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="right-column">
@@ -879,11 +928,16 @@ function AppInner() {
                 <div className="status-bar">
                   <div className="status-bar__live">
                     <span className={`status-bar__dot ${
-                      wsStatus !== 'connected' ? 'status-bar__dot--off'
-                        : effectiveRoom?.status === 'waiting' ? 'status-bar__dot--wait' : ''
+                      wsStatus === 'connecting' ? 'status-bar__dot--wait'
+                        : wsStatus !== 'connected' ? 'status-bar__dot--off'
+                          : effectiveRoom?.status === 'waiting' ? 'status-bar__dot--wait' : ''
                     }`} />
                     <span className="status-bar__text">
-                      {wsStatus === 'connected' ? (effectiveRoom?.status === 'waiting' ? 'ОЖИДАНИЕ' : 'LIVE') : 'ЛОКАЛЬНО'}
+                      {wsStatus === 'connecting'
+                        ? 'ПОДКЛЮЧЕНИЕ…'
+                        : wsStatus === 'connected'
+                          ? (effectiveRoom?.status === 'waiting' ? 'ОЖИДАНИЕ' : 'LIVE')
+                          : 'ЛОКАЛЬНО'}
                     </span>
                   </div>
                   <div className="status-bar__room" onClick={copyInvite} title="Скопировать ссылку-приглашение">
@@ -941,27 +995,6 @@ function AppInner() {
                   />
                 )}
 
-                {/* Temporary IP account */}
-                <div className="profile-panel">
-                  <div className="profile-panel__title">Временный аккаунт (IP → ник)</div>
-                  <div className="profile-panel__row">
-                    <span
-                      className="profile-panel__avatar"
-                      style={{ background: profile.color || '#4F46E5' }}
-                    >
-                      {(profile.name || '?').slice(0, 1).toUpperCase()}
-                    </span>
-                    <input
-                      value={nicknameInput}
-                      maxLength={24}
-                      onChange={e => setNicknameInput(e.target.value)}
-                      onKeyDown={e => e.key === 'Enter' && handleSaveNickname()}
-                      placeholder="Ваш ник"
-                    />
-                    <button className="btn btn--sm btn--secondary" onClick={handleSaveNickname}>Сохранить</button>
-                  </div>
-                </div>
-
                 <div className="invite-widget">
                   <div className="invite-widget__title">
                     {isOnline ? 'Пригласить игроков' : 'Приглашение'}
@@ -986,11 +1019,6 @@ function AppInner() {
                       Войти
                     </button>
                   </div>
-                  {joinMessage && (
-                    <div className={`invite-message ${joinMessage.error ? 'invite-message--error' : ''}`}>
-                      {joinMessage.text}
-                    </div>
-                  )}
                   {effectiveRoom && (
                     <button className="invite-leave" onClick={handleLeaveRoom}>
                       Выйти из комнаты
@@ -1014,9 +1042,33 @@ function AppInner() {
           onClose={() => setShowCreateModal(false)}
           onCreate={handleCreateRoom}
           profileName={profile.name || nicknameInput}
+          defaultSide={prefs.defaultSide}
         />
       )}
+
+      {showSettingsModal && (
+        <SettingsModal
+          onClose={() => setShowSettingsModal(false)}
+          wsStatus={wsStatus}
+          wsUrl={wsUrlInput}
+          onConnectServer={handleConnectToServer}
+          onResetServer={handleResetServer}
+          profile={profile}
+          onSaveNickname={handleSaveNickname}
+          showCoordinates={prefs.showCoordinates}
+          onToggleCoordinates={v => updatePrefs({ showCoordinates: v })}
+          defaultSide={prefs.defaultSide}
+          onChangeDefaultSide={s => updatePrefs({ defaultSide: s })}
+        />
+      )}
+
       {replayGame && <ReplayModal game={replayGame} onClose={() => setReplayGame(null)} />}
+
+      {toast && (
+        <div className={`toast ${toast.error ? 'toast--error' : ''}`} role="status">
+          {toast.text}
+        </div>
+      )}
     </div>
   );
 }

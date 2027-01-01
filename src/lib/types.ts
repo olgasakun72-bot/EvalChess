@@ -1,4 +1,5 @@
 export type PieceColor = 'w' | 'b';
+export type SidePreference = 'random' | PieceColor;
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type GameMode = '1v1' | '2v2';
 export type MoveClassification =

@@ -1,4 +1,4 @@
-import type { GameMode, RoomState, ServerMove, PieceColor } from './types';
+import type { GameMode, RoomState, ServerMove, PieceColor, SidePreference } from './types';
 
 const WS_URL_STORAGE_KEY = 'evalchess_ws_url';
 
@@ -6,7 +6,7 @@ export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 export type WsMessage =
   | { type: 'update_profile'; name: string }
-  | { type: 'create_room'; mode: GameMode; timeControl: string }
+  | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference }
   | { type: 'join_room'; roomId: string; playerId?: string }
   | { type: 'leave_room' }
   | { type: 'enable_bot' }
@@ -87,12 +87,9 @@ export function getWsUrl(): string | null {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const host = window.location.hostname;
 
-  // Dev server and live preview proxy /ws -> 127.0.0.1:3001
-  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.e2b.app')) {
-    return `${proto}//${window.location.host}/ws`;
-  }
   if (host.endsWith('.github.io')) return null;
-  return `${proto}//${host}:3001`;
+  // Dev server, live preview, and hosted Node server (e.g. Render) all serve WS at same-origin /ws
+  return `${proto}//${window.location.host}/ws`;
 }
 
 function normalizeWsUrl(input: string): string {
@@ -221,6 +218,32 @@ export function disconnectWs(): void {
 
 export function isWsConnected(): boolean {
   return ws !== null && ws.readyState === WebSocket.OPEN;
+}
+
+/** Measure HTTP /health round-trip latency (ms) for a given WebSocket server URL. */
+export async function measureServerPing(wsUrl: string): Promise<{ ok: boolean; ms: number | null; connections: number | null }> {
+  const trimmed = wsUrl.trim();
+  if (!trimmed) return { ok: false, ms: null, connections: null };
+  try {
+    const normalized = normalizeWsUrl(trimmed);
+    const base = normalized.replace(/^ws/i, 'http').replace(/\/ws\/?$/, '').replace(/\/+$/, '');
+    const httpUrl = base + '/health';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const t0 = performance.now();
+    const res = await fetch(httpUrl, { signal: controller.signal, cache: 'no-store' });
+    const ms = Math.round(performance.now() - t0);
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, ms: null, connections: null };
+    const data = await res.json();
+    return {
+      ok: Boolean(data.ok),
+      ms,
+      connections: typeof data.connections === 'number' ? data.connections : null,
+    };
+  } catch {
+    return { ok: false, ms: null, connections: null };
+  }
 }
 
 /** Number of connected clients on our own WS server (real data, not a guess). */

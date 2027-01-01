@@ -8,8 +8,25 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, 'data');
+const DIST_DIR = path.resolve(__dirname, '..', 'dist');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'ip-accounts.json');
 const PORT = Number(process.env.PORT || 3001);
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+};
 
 // ---------------------------------------------------------------------------
 // Temporary accounts: IP -> nickname (persisted locally, no third-party DB)
@@ -73,26 +90,104 @@ loadAccounts();
 // ---------------------------------------------------------------------------
 // Rooms
 // ---------------------------------------------------------------------------
+function serveFile(res, filePath, isHead) {
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const cacheControl = filePath.includes(`${path.sep}assets${path.sep}`)
+    ? 'public, max-age=31536000, immutable'
+    : 'no-cache';
+  try {
+    const data = fs.readFileSync(filePath);
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': data.length,
+      'Cache-Control': cacheControl,
+    });
+    res.end(isHead ? undefined : data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const wss = new WebSocketServer({ noServer: true });
 const server = http.createServer((req, res) => {
-  if (req.url === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-    res.end(JSON.stringify({ ok: true, rooms: rooms.size, connections: wss.clients.size }));
+  const isHead = req.method === 'HEAD';
+  if (req.method !== 'GET' && !isHead) {
+    res.writeHead(405);
+    res.end();
     return;
   }
-  res.writeHead(404);
-  res.end();
+
+  let pathname = '/';
+  try {
+    pathname = decodeURIComponent(new URL(req.url || '/', 'http://localhost').pathname);
+  } catch {
+    res.writeHead(400);
+    res.end();
+    return;
+  }
+
+  if (pathname === '/health') {
+    const body = JSON.stringify({ ok: true, rooms: rooms.size, connections: wss.clients.size });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.end(isHead ? undefined : body);
+    return;
+  }
+
+  // Serve built frontend from dist/ when available
+  const indexHtml = path.join(DIST_DIR, 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    const candidate = path.resolve(DIST_DIR, rel);
+    if (
+      candidate.startsWith(DIST_DIR + path.sep) &&
+      fs.existsSync(candidate) &&
+      fs.statSync(candidate).isFile()
+    ) {
+      if (serveFile(res, candidate, isHead)) return;
+    }
+    // SPA fallback for client routes (e.g. /?room=XXXX-XX)
+    if (!path.extname(pathname)) {
+      if (serveFile(res, indexHtml, isHead)) return;
+    }
+    res.writeHead(404);
+    res.end();
+    return;
+  }
+
+  // Fallback page if only WS server is running without a frontend build
+  const fallback = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>EvalChess Server</title></head><body style="font-family:sans-serif;padding:40px;max-width:600px;margin:0 auto"><h2>♛ EvalChess WebSocket-сервер работает</h2><p>Откройте сайт игры: <a href="https://olgasakun72-bot.github.io/EvalChess/">https://olgasakun72-bot.github.io/EvalChess/</a></p></body></html>`;
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(isHead ? undefined : fallback);
 });
 
 server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
     ws._clientIp = getClientIp(req);
+    ws._isAlive = true;
+    ws.on('pong', () => { ws._isAlive = true; });
     wss.emit('connection', ws, req);
   });
 });
 
+// Keep WebSocket connections alive through reverse proxies (e.g. Render)
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws._isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ws._isAlive = false;
+    try { ws.ping(); } catch { /* */ }
+  }
+}, 25_000);
+
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[EvalChess] WS + health server on 0.0.0.0:${PORT}`);
+  console.log(`[EvalChess] HTTP + WS server on 0.0.0.0:${PORT} (dist: ${fs.existsSync(path.join(DIST_DIR, 'index.html')) ? 'ready' : 'missing'})`);
 });
 
 const rooms = new Map(); // roomId -> room
@@ -357,7 +452,16 @@ wss.on('connection', (ws, req) => {
 
           const me = makePlayer(account);
           me.isAdmin = true;
-          assignFreeSlot(room, me);
+          const pref = msg.preferredSide;
+          if (pref === 'w' || pref === 'b') {
+            me.side = pref;
+            me.seat = 0;
+          } else if (pref === 'random') {
+            me.side = crypto.randomInt(2) === 0 ? 'w' : 'b';
+            me.seat = 0;
+          } else {
+            assignFreeSlot(room, me);
+          }
           me.ws = ws;
           room.players.push(me);
 
