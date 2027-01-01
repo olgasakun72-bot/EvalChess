@@ -187,9 +187,12 @@ export default function ChessBoard({
               onContextMenu={(e) => handleContextMenu(e, row, col)}
               onMouseDown={(e) => handleMouseDown(e, row, col)}
             >
-              {piece && !isDragging && (
-                <div className="square__piece" dangerouslySetInnerHTML={{ __html: getPieceSvg(piece) || '' }} />
-              )}
+              {piece && !isDragging && (() => {
+                const svg = getPieceSvg(piece);
+                return svg ? (
+                  <div className="square__piece" dangerouslySetInnerHTML={{ __html: svg }} />
+                ) : null;
+              })()}
               {isFile && (
                 <span className="square__coord square__coord--file">{FILES[col]}</span>
               )}
