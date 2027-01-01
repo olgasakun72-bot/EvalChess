@@ -24,19 +24,6 @@ async function fetchCounter(key: string, method: 'get' | 'hit'): Promise<number>
 
 let sessionCounted = false;
 
-export function getSessionId(): string {
-  try {
-    let id = sessionStorage.getItem('evalchess_session_v2');
-    if (!id) {
-      id = 's_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-      sessionStorage.setItem('evalchess_session_v2', id);
-    }
-    return id;
-  } catch {
-    return 's_anon_' + Date.now();
-  }
-}
-
 export async function recordPageView(): Promise<void> {
   if (sessionCounted) return;
   sessionCounted = true;

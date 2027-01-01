@@ -1,4 +1,5 @@
 export type PieceColor = 'w' | 'b';
+export type SidePreference = 'random' | PieceColor;
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type GameMode = '1v1' | '2v2';
 export type MoveClassification =
@@ -18,7 +19,7 @@ export interface Piece {
 export interface Player {
   id: string;
   name: string;
-  /** CSS color or team color identifier */
+  /** Deterministic avatar color derived from the player's IP */
   color: string;
   /** Chess side this player is playing; null when unassigned */
   side: PieceColor | null;
@@ -29,7 +30,6 @@ export interface Player {
   isAdmin: boolean;
   isBot: boolean;
   connected: boolean;
-  rating?: number;
 }
 
 export interface RoomState {
