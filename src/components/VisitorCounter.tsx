@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
   recordPageView,
-  recordTodayView,
+  recordTodayVisit,
   getPageViews,
   getTodayViews,
   getPeak,
@@ -37,7 +37,7 @@ export default function VisitorCounter() {
     async function init() {
       setLoading(true);
       await recordPageView();
-      await recordTodayView();
+      await recordTodayVisit();
       startHeartbeat();
       await refresh();
     }
