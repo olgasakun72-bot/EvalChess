@@ -1,244 +1,609 @@
 import { WebSocketServer } from 'ws';
 import { Chess } from 'chess.js';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
-const wss = new WebSocketServer({ port: 3001, host: '0.0.0.0' });
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.join(__dirname, 'data');
+const ACCOUNTS_FILE = path.join(DATA_DIR, 'ip-accounts.json');
+const PORT = Number(process.env.PORT || 3001);
 
-const rooms = new Map();
-const playerIdCounter = { value: 0 };
+// ---------------------------------------------------------------------------
+// Temporary accounts: IP -> nickname (persisted locally, no third-party DB)
+// ---------------------------------------------------------------------------
+const AVATAR_PALETTE = [
+  '#4F46E5', '#0EA5E9', '#10B981', '#F59E0B',
+  '#EF4444', '#8B5CF6', '#EC4899', '#14B8A6',
+];
 
-function generateRoomCode() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+const ipAccounts = new Map();
+
+function loadAccounts() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'));
+    for (const [ip, data] of Object.entries(raw)) {
+      if (data && typeof data.name === 'string') ipAccounts.set(ip, data);
+    }
+  } catch { /* first run */ }
+}
+
+function saveAccounts() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const obj = Object.fromEntries(ipAccounts);
+    fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(obj, null, 2));
+  } catch (e) {
+    console.error('[DB] Could not save accounts:', e.message);
   }
-  return code.slice(0, 4) + '-' + code.slice(4);
 }
 
-function createRoom(mode, playerName) {
-  const roomId = Date.now().toString();
-  const code = generateRoomCode();
-  const game = new Chess();
-  
-  const room = {
-    id: roomId,
-    code,
-    mode,
-    game,
-    players: [{
-      id: ++playerIdCounter.value,
-      name: playerName,
-      rating: 1500,
-      color: mode === '2v2' ? 'blue' : 'white',
-      team: 0
-    }],
-    turnIndex: 0,
-    timers: mode === '2v2' ? [600, 600] : [600, 600],
-    moves: [],
-    createdAt: Date.now()
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  const raw = (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
+    req.socket.remoteAddress || 'unknown';
+  return raw.replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1');
+}
+
+function hashString(str) {
+  return crypto.createHash('sha256').update(str).digest('hex');
+}
+
+function getOrCreateAccount(ip) {
+  let account = ipAccounts.get(ip);
+  if (!account) {
+    const hash = hashString(ip);
+    const num = hash.slice(0, 4).toUpperCase();
+    const color = AVATAR_PALETTE[parseInt(hash.slice(4, 8), 16) % AVATAR_PALETTE.length];
+    account = {
+      name: `Игрок ${num}`,
+      color,
+      createdAt: Date.now(),
+    };
+    ipAccounts.set(ip, account);
+    saveAccounts();
+  }
+  return account;
+}
+
+loadAccounts();
+
+// ---------------------------------------------------------------------------
+// Rooms
+// ---------------------------------------------------------------------------
+const wss = new WebSocketServer({ noServer: true });
+const server = http.createServer((req, res) => {
+  if (req.url === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ ok: true, rooms: rooms.size, connections: wss.clients.size }));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+server.on('upgrade', (req, socket, head) => {
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws._clientIp = getClientIp(req);
+    wss.emit('connection', ws, req);
+  });
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[EvalChess] WS + health server on 0.0.0.0:${PORT}`);
+});
+
+const rooms = new Map(); // roomId -> room
+let playerSeq = 0;
+
+function generateCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const bytes = crypto.randomBytes(6);
+    const code = Array.from(bytes, b => chars[b % chars.length]).join('');
+    const formatted = code.slice(0, 4) + '-' + code.slice(4);
+    if (!Array.from(rooms.values()).some(r => r.code === formatted)) return formatted;
+  }
+  return crypto.randomBytes(4).toString('hex').toUpperCase();
+}
+
+function normalizeCode(input) {
+  return String(input || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function makePlayer(account, { isBot = false } = {}) {
+  return {
+    id: `p${++playerSeq}_${crypto.randomBytes(3).toString('hex')}`,
+    name: isBot ? 'Бот EvalChess' : account.name,
+    color: account.color,
+    isAdmin: false,
+    isBot,
+    side: null,   // 'w' | 'b' | null
+    seat: 0,      // 0 | 1 (2v2 turn order within a side)
+    connected: !isBot,
+    ws: null,
+    disconnectTimer: null,
   };
-  
-  rooms.set(roomId, room);
-  return room;
 }
 
-function broadcastToRoom(roomId, message) {
+function teamOfSide(side) { return side === 'w' ? 0 : 1; }
+
+/** Choose the free side/seat for a newly joined player.
+ *  Rule: if black is taken -> white, if white is taken -> black.
+ *  In 2v2 prefer balancing both teams (w0, b0, w1, b1). */
+function assignFreeSlot(room, player) {
+  const taken = room.players.filter(p => p.side);
+  const countOf = (side) => taken.filter(p => p.side === side).length;
+
+  let side;
+  if (countOf('w') === 0 && countOf('b') === 0) {
+    side = 'w'; // creator starts as white
+  } else if (countOf('b') > countOf('w')) {
+    side = 'w';
+  } else if (countOf('w') > countOf('b')) {
+    side = 'b';
+  } else {
+    // Equal: in 1v1 the joiner takes black; in 2v2 fill the admin's side
+    // second so the final slots alternate w0, b0, w1, b1.
+    const adminSide = room.players.find(p => p.isAdmin)?.side;
+    side = room.mode === '1v1' ? 'b' : (adminSide || 'w');
+  }
+
+  const usedSeats = new Set(
+    room.players.filter(p => p.side === side).map(p => p.seat)
+  );
+  const maxSeats = room.mode === '2v2' ? 2 : 1;
+  let seat = 0;
+  for (let s = 0; s < maxSeats; s++) {
+    if (!usedSeats.has(s)) { seat = s; break; }
+  }
+
+  player.side = side;
+  player.seat = seat;
+}
+
+function publicPlayer(p) {
+  return {
+    id: p.id,
+    name: p.name,
+    color: p.color,
+    side: p.side,
+    team: p.side ? teamOfSide(p.side) : null,
+    seat: p.seat,
+    isAdmin: p.isAdmin,
+    isBot: p.isBot,
+    connected: p.connected,
+  };
+}
+
+/** Active player based on chess turn and move count:
+ *  1v1: player holding the side to move.
+ *  2v2: seats alternate within the side to move (W1, B1, W2, B2, ...). */
+function getActivePlayer(room) {
+  const side = room.game.turn();
+  const candidates = room.players
+    .filter(p => p.side === side)
+    .sort((a, b) => a.seat - b.seat);
+  if (candidates.length === 0) return null;
+  const turnOnSide = Math.floor(room.moves.length / 2);
+  return candidates[turnOnSide % candidates.length];
+}
+
+function roomStatus(room) {
+  if (room.result) return 'finished';
+  const hasWhite = room.players.some(p => p.side === 'w');
+  const hasBlack = room.players.some(p => p.side === 'b');
+  return hasWhite && hasBlack ? 'playing' : 'waiting';
+}
+
+function serializeRoom(room, recipientId = null) {
+  return {
+    roomId: room.id,
+    code: room.code,
+    mode: room.mode,
+    timeControl: room.timeControl,
+    fen: room.game.fen(),
+    moves: room.moves,
+    players: room.players.map(publicPlayer),
+    activePlayerId: getActivePlayer(room)?.id ?? null,
+    myPlayerId: recipientId,
+    timers: room.timers,
+    status: roomStatus(room),
+    result: room.result,
+    botOwnerId: room.botOwnerId,
+    createdAt: room.createdAt,
+  };
+}
+
+function send(ws, msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+function broadcast(room, msg) {
+  const payload = JSON.stringify(msg);
+  for (const p of room.players) {
+    if (p.connected && p.ws && p.ws.readyState === 1) p.ws.send(payload);
+  }
+}
+
+function broadcastState(room, type = 'room_state') {
+  for (const p of room.players) {
+    if (p.connected && p.ws && p.ws.readyState === 1) {
+      send(p.ws, { type, ...serializeRoom(room, p.id) });
+    }
+  }
+}
+
+function detachPlayer(ws) {
+  const { roomId, playerId } = ws.session || {};
+  if (!roomId || !playerId) return;
   const room = rooms.get(roomId);
   if (!room) return;
-  
-  const msg = JSON.stringify(message);
-  room.players.forEach(player => {
-    if (player.ws && player.ws.readyState === 1) {
-      player.ws.send(msg);
+  const player = room.players.find(p => p.id === playerId);
+  if (!player || player.ws !== ws) return;
+
+  player.ws = null;
+  player.connected = false;
+  if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
+  if (player.isBot) return;
+
+  // Grace period so a page refresh keeps the seat; after that free the slot.
+  player.disconnectTimer = setTimeout(() => {
+    const current = rooms.get(roomId);
+    if (!current) return;
+    const idx = current.players.findIndex(p => p.id === playerId);
+    if (idx === -1 || current.players[idx].connected) return;
+    current.players.splice(idx, 1);
+    if (current.players.length === 0) {
+      rooms.delete(roomId);
+    } else {
+      // Promote a new admin if the creator left permanently
+      if (!current.players.some(p => p.isAdmin)) current.players[0].isAdmin = true;
+      broadcastState(current, 'player_joined');
     }
-  });
+  }, 60_000);
+
+  broadcastState(room, 'player_joined');
+  ws.session = null;
 }
 
-wss.on('connection', (ws) => {
-  console.log('[WS] Client connected');
-  let currentRoomId = null;
-  let playerId = null;
+function getTimeControlSeconds(tc) {
+  const match = /^(\d+)\+(\d+)$/.exec(String(tc || '10+5'));
+  if (!match) return [600, 0];
+  return [Number(match[1]) * 60, Number(match[2])];
+}
+
+// Server-authoritative clock (only ticks while a game is in progress)
+setInterval(() => {
+  for (const room of rooms.values()) {
+    if (roomStatus(room) !== 'playing' || room.moves.length === 0 || room.result) continue;
+    const active = getActivePlayer(room);
+    if (!active) continue;
+    const idx = teamOfSide(active.side);
+    if (room.timers[idx] > 0) {
+      room.timers[idx] = Math.max(0, room.timers[idx] - 1);
+      if (room.timers[idx] === 0) {
+        room.result = teamOfSide(active.side) === 0 ? 'black_wins' : 'white_wins';
+        room.reason = 'timeout';
+        broadcast(room, { type: 'game_over', result: room.result, reason: 'timeout' });
+        broadcastState(room, 'room_state');
+      }
+    }
+  }
+}, 1000);
+
+// ---------------------------------------------------------------------------
+// Message handling
+// ---------------------------------------------------------------------------
+wss.on('connection', (ws, req) => {
+  const ip = ws._clientIp || getClientIp(req);
+  const account = getOrCreateAccount(ip);
+  ws.session = null;
+  console.log(`[WS] connected ${ip} as ${account.name}`);
+
+  send(ws, { type: 'profile', name: account.name, color: account.color });
 
   ws.on('message', (data) => {
+    let msg;
+    try { msg = JSON.parse(data.toString()); }
+    catch { return send(ws, { type: 'error', message: 'Неверный формат сообщения' }); }
+
     try {
-      const msg = JSON.parse(data.toString());
-      
       switch (msg.type) {
+        case 'update_profile': {
+          const name = String(msg.name || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+          if (name.length < 2) {
+            return send(ws, { type: 'error', message: 'Имя должно содержать минимум 2 символа' });
+          }
+          account.name = name;
+          ipAccounts.set(ip, account);
+          saveAccounts();
+          send(ws, { type: 'profile', name: account.name, color: account.color });
+          const session = ws.session;
+          if (session) {
+            const room = rooms.get(session.roomId);
+            const me = room?.players.find(p => p.id === session.playerId);
+            if (me && !me.isBot) {
+              me.name = name;
+              me.color = account.color;
+              broadcastState(room, 'player_joined');
+            }
+          }
+          break;
+        }
+
         case 'create_room': {
-          const room = createRoom(msg.mode, msg.playerName);
-          currentRoomId = room.id;
-          playerId = room.players[0].id;
-          room.players[0].ws = ws;
-          
-          ws.send(JSON.stringify({
-            type: 'room_created',
-            roomId: room.id,
-            code: room.code,
-            mode: room.mode,
-            players: room.players.map(p => ({ id: p.id, name: p.name, rating: p.rating, color: p.color, team: p.team }))
-          }));
-          break;
-        }
-        
-        case 'join_room': {
-          const room = Array.from(rooms.values()).find(r => r.code === msg.roomId);
-          if (!room) {
-            ws.send(JSON.stringify({ type: 'error', message: 'Комната не найдена' }));
-            break;
-          }
-          
-          const newPlayer = {
-            id: ++playerIdCounter.value,
-            name: msg.playerName,
-            rating: 1500,
-            color: room.mode === '2v2' 
-              ? (room.players.length < 2 ? 'blue' : 'orange')
-              : 'black',
-            team: room.mode === '2v2' ? (room.players.length < 2 ? 0 : 1) : 1,
-            ws
+          if (ws.session?.roomId) detachPlayer(ws);
+          const mode = msg.mode === '2v2' ? '2v2' : '1v1';
+          const timeControl = String(msg.timeControl || '10+5').slice(0, 10);
+          const [initial] = getTimeControlSeconds(timeControl);
+
+          const room = {
+            id: crypto.randomBytes(6).toString('hex'),
+            code: generateCode(),
+            mode,
+            timeControl,
+            game: new Chess(),
+            players: [],
+            moves: [],
+            timers: [initial, initial],
+            result: null,
+            reason: null,
+            botOwnerId: null,
+            createdAt: Date.now(),
           };
-          
-          room.players.push(newPlayer);
-          currentRoomId = room.id;
-          playerId = newPlayer.id;
-          
-          // Notify all players
-          broadcastToRoom(room.id, {
-            type: 'player_joined',
-            players: room.players.map(p => ({ id: p.id, name: p.name, rating: p.rating, color: p.color, team: p.team })),
-            turnIndex: room.turnIndex
-          });
-          
-          // Send current state to new player
-          ws.send(JSON.stringify({
-            type: 'room_state',
-            roomId: room.id,
-            code: room.code,
-            mode: room.mode,
-            players: room.players.map(p => ({ id: p.id, name: p.name, rating: p.rating, color: p.color, team: p.team })),
-            fen: room.game.fen(),
-            turnIndex: room.turnIndex,
-            timers: room.timers,
-            moves: room.moves
-          }));
+
+          const me = makePlayer(account);
+          me.isAdmin = true;
+          assignFreeSlot(room, me);
+          me.ws = ws;
+          room.players.push(me);
+
+          rooms.set(room.id, room);
+          ws.session = { roomId: room.id, playerId: me.id };
+          send(ws, { type: 'room_created', ...serializeRoom(room, me.id) });
           break;
         }
-        
-        case 'make_move': {
-          if (!currentRoomId) break;
-          const room = rooms.get(currentRoomId);
-          if (!room) break;
-          
-          const move = room.game.move({ from: msg.from, to: msg.to, promotion: msg.promotion || 'q' });
-          if (!move) {
-            ws.send(JSON.stringify({ type: 'error', message: 'Нелегальный ход' }));
+
+        case 'join_room': {
+          const code = normalizeCode(msg.roomId);
+          const room = Array.from(rooms.values()).find(r => normalizeCode(r.code) === code);
+          if (!room) {
+            return send(ws, { type: 'error', message: 'Комната не найдена или уже закрыта' });
+          }
+          const maxPlayers = room.mode === '2v2' ? 4 : 2;
+
+          // Reconnect to an existing seat after refresh
+          const existing = msg.playerId && room.players.find(p => p.id === msg.playerId && !p.isBot);
+          if (existing) {
+            if (existing.disconnectTimer) clearTimeout(existing.disconnectTimer);
+            existing.ws = ws;
+            existing.connected = true;
+            existing.name = account.name;
+            existing.color = account.color;
+            ws.session = { roomId: room.id, playerId: existing.id };
+            broadcastState(room, 'player_joined');
             break;
           }
-          
-          // Update turn
-          room.turnIndex = (room.turnIndex + 1) % room.players.length;
-          
-          // Broadcast move to all
-          broadcastToRoom(room.id, {
-            type: 'move_made',
-            san: move.san,
-            fen: room.game.fen(),
-            turnIndex: room.turnIndex,
-            timers: room.timers,
-            captured: move.captured
-          });
-          
-          // Check for game over
-          if (room.game.isGameOver()) {
-            let result = 'draw';
-            let reason = 'stalemate';
-            if (room.game.isCheckmate()) {
-              result = move.color === 'w' ? 'white_wins' : 'black_wins';
-              reason = 'checkmate';
-            }
-            
-            broadcastToRoom(room.id, {
-              type: 'game_over',
-              result,
-              reason
+
+          if (room.players.filter(p => !p.isBot).length >= maxPlayers) {
+            return send(ws, { type: 'error', message: 'Комната заполнена' });
+          }
+
+          if (ws.session?.roomId) detachPlayer(ws);
+
+          // If a human joins a room where a bot was filling in, replace the bot
+          if (room.players.some(p => p.isBot)) {
+            room.players = room.players.filter(p => !p.isBot);
+            room.botOwnerId = null;
+          }
+
+          const me = makePlayer(account);
+          assignFreeSlot(room, me);
+          me.ws = ws;
+          room.players.push(me);
+          ws.session = { roomId: room.id, playerId: me.id };
+
+          broadcastState(room, 'player_joined');
+          break;
+        }
+
+        case 'leave_room': {
+          detachPlayer(ws);
+          send(ws, { type: 'room_left' });
+          break;
+        }
+
+        case 'enable_bot': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          if (!room || room.mode !== '1v1' || room.players.length > 1) {
+            return send(ws, { type: 'error', message: 'Бот доступен только в одиночной комнате 1×1' });
+          }
+          const me = room.players.find(p => p.id === session.playerId);
+          if (!me) break;
+          const bot = makePlayer(account, { isBot: true });
+          bot.side = me.side === 'w' ? 'b' : 'w';
+          bot.seat = 0;
+          room.players.push(bot);
+          room.botOwnerId = me.id;
+          broadcastState(room, 'player_joined');
+          break;
+        }
+
+        case 'make_move': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          if (!room || room.result) break;
+          const active = getActivePlayer(room);
+          if (!active) break;
+          const me = room.players.find(p => p.id === session.playerId);
+          if (!me) break;
+
+          // Only the player whose turn it is can move; for a bot slot,
+          // only the human who started the bot sends moves on its behalf.
+          const isBotController = active.isBot && room.botOwnerId === me.id && msg.byBot === true;
+          if (active.id !== me.id && !isBotController) {
+            return send(ws, { type: 'error', message: 'Сейчас не ваш ход' });
+          }
+
+          let move;
+          try {
+            move = room.game.move({
+              from: String(msg.from || ''),
+              to: String(msg.to || ''),
+              promotion: msg.promotion || 'q',
             });
+          } catch {
+            move = null;
+          }
+          if (!move) {
+            return send(ws, { type: 'error', message: 'Нелегальный ход' });
+          }
+
+          const record = {
+            san: move.san,
+            from: move.from,
+            to: move.to,
+            color: move.color,
+            playerId: active.id,
+          };
+          room.moves.push(record);
+
+          // Apply time-control increment to the side that just moved
+          const [, increment] = getTimeControlSeconds(room.timeControl);
+          if (increment > 0) {
+            room.timers[teamOfSide(move.color)] += increment;
+          }
+
+          let result = null;
+          let reason = null;
+          if (room.game.isGameOver()) {
+            reason = room.game.isCheckmate() ? 'checkmate' : 'stalemate';
+            result = room.game.isCheckmate()
+              ? (move.color === 'w' ? 'white_wins' : 'black_wins')
+              : 'draw';
+            room.result = result;
+            room.reason = reason;
+          }
+
+          broadcast(room, {
+            type: 'move_made',
+            ...record,
+            fen: room.game.fen(),
+            moves: room.moves,
+            activePlayerId: getActivePlayer(room)?.id ?? null,
+            timers: room.timers,
+            result,
+            reason,
+          });
+          if (result) broadcastState(room, 'room_state');
+          break;
+        }
+
+        case 'assign_players': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          if (!room || room.mode !== '2v2') break;
+          const admin = room.players.find(p => p.id === session.playerId);
+          if (!admin?.isAdmin) {
+            return send(ws, { type: 'error', message: 'Распределять команды может только администратор' });
+          }
+          if (!Array.isArray(msg.assignments)) break;
+
+          // Validate: no duplicate (side, seat) and all players accounted for
+          const used = new Set();
+          const next = new Map();
+          for (const item of msg.assignments) {
+            const side = item.side === 'b' ? 'b' : 'w';
+            const seat = Number(item.seat) === 1 ? 1 : 0;
+            const key = `${side}:${seat}`;
+            if (used.has(key)) {
+              return send(ws, { type: 'error', message: 'Одно место не может занимать два игрока' });
+            }
+            used.add(key);
+            next.set(String(item.playerId), { side, seat });
+          }
+          if (next.size !== room.players.length) {
+            return send(ws, { type: 'error', message: 'Нужно распределить всех игроков' });
+          }
+          for (const p of room.players) {
+            const slot = next.get(p.id);
+            if (slot) { p.side = slot.side; p.seat = slot.seat; }
+          }
+          broadcastState(room, 'player_joined');
+          break;
+        }
+
+        case 'chat_message': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          const text = String(msg.text || '').trim().slice(0, 300);
+          if (!room || !me || !text) break;
+          const isTeamChat = Boolean(msg.teamChat);
+          const payload = {
+            type: 'chat_received',
+            id: crypto.randomBytes(6).toString('hex'),
+            playerId: me.id,
+            playerName: me.name,
+            color: me.color,
+            text,
+            teamChat: isTeamChat,
+            side: me.side,
+            teamId: me.side ? teamOfSide(me.side) : null,
+            timestamp: Date.now(),
+          };
+          if (isTeamChat && me.side) {
+            for (const p of room.players) {
+              if (p.side === me.side && p.connected && p.ws?.readyState === 1) {
+                send(p.ws, payload);
+              }
+            }
+          } else {
+            broadcast(room, payload);
           }
           break;
         }
-        
-        case 'chat_message': {
-          if (!currentRoomId) break;
-          const room = rooms.get(currentRoomId);
-          if (!room) break;
-          
-          const player = room.players.find(p => p.id === playerId);
-          if (!player) break;
-          
-          broadcastToRoom(room.id, {
-            type: 'chat_received',
-            playerName: player.name,
-            text: msg.text,
-            teamChat: msg.teamChat,
-            teamId: player.team
-          });
-          break;
-        }
-        
+
         case 'draw_arrow': {
-          if (!currentRoomId) break;
-          const room = rooms.get(currentRoomId);
-          if (!room) break;
-          
-          const player = room.players.find(p => p.id === playerId);
-          if (!player) break;
-          
-          // Send arrow only to teammates
-          room.players.forEach(p => {
-            if (p.team === player.team && p.ws && p.ws.readyState === 1) {
-              p.ws.send(JSON.stringify({
-                type: 'arrow_drawn',
-                from: msg.from,
-                to: msg.to,
-                color: msg.color,
-                teamId: player.team
-              }));
-            }
-          });
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me || !me.side) break;
+          const payload = {
+            type: 'arrow_drawn',
+            from: String(msg.from || ''),
+            to: String(msg.to || ''),
+            color: String(msg.color || '#4F46E5'),
+            teamId: teamOfSide(me.side),
+          };
+          for (const p of room.players) {
+            if (p.side === me.side && p.connected && p.ws?.readyState === 1) p.ws.send(JSON.stringify(payload));
+          }
           break;
         }
-        
+
         case 'clear_arrows': {
-          if (!currentRoomId) break;
-          const room = rooms.get(currentRoomId);
-          if (!room) break;
-          
-          const player = room.players.find(p => p.id === playerId);
-          if (!player) break;
-          
-          broadcastToRoom(room.id, {
-            type: 'arrows_cleared',
-            teamId: player.team
-          });
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (room && me?.side) {
+            broadcast(room, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
+          }
           break;
         }
       }
     } catch (e) {
-      console.error('[WS] Message error:', e);
+      console.error('[WS] message error:', e);
+      send(ws, { type: 'error', message: 'Ошибка обработки сообщения' });
     }
   });
 
   ws.on('close', () => {
-    console.log('[WS] Client disconnected');
-    if (currentRoomId) {
-      const room = rooms.get(currentRoomId);
-      if (room) {
-        room.players = room.players.filter(p => p.id !== playerId);
-        if (room.players.length === 0) {
-          rooms.delete(currentRoomId);
-        }
-      }
-    }
+    console.log(`[WS] disconnected ${ip}`);
+    detachPlayer(ws);
   });
 });
-
-console.log('[WS] WebSocket server running on port 3001');

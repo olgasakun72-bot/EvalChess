@@ -1,38 +1,66 @@
 import type { Player } from '../lib/types';
 
 interface PlayerCardProps {
-  player: Player;
+  player: Player | null;
   isActive: boolean;
   timer: number;
   position: 'top' | 'bottom';
+  /** Shown when the seat has no player yet */
+  waitingText?: string;
+  isMe?: boolean;
 }
 
-export default function PlayerCard({ player, isActive, timer, position }: PlayerCardProps) {
-  const colorClass = player.color === 'blue' ? 'blue' : player.color === 'orange' ? 'orange' : 'neutral';
-  const initials = player.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
+function initials(name: string): string {
+  return name.split(/\s+/).filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase() || '?';
+}
 
-  const minutes = Math.floor(timer / 60);
-  const seconds = timer % 60;
-  const timerStr = `${minutes}:${seconds.toString().padStart(2, '0')}`;
+function formatTimer(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${minutes}:${secs.toString().padStart(2, '0')}`;
+}
+
+export default function PlayerCard({
+  player, isActive, timer, waitingText = 'Ожидаем соперника…', isMe = false,
+}: PlayerCardProps) {
+  if (!player) {
+    return (
+      <div className="card player-card player-card--waiting">
+        <div className="player-card__avatar player-card__avatar--waiting">?</div>
+        <div className="player-card__info">
+          <div className="player-card__name">{waitingText}</div>
+          <div className="player-card__rating">Отправьте ссылку-приглашение другу</div>
+        </div>
+        <div className="player-card__timer">{formatTimer(timer)}</div>
+      </div>
+    );
+  }
+
+  const sideLabel = player.side === 'w' ? 'Белые' : player.side === 'b' ? 'Чёрные' : 'Без цвета';
+  const seatLabel = player.seat > 0 ? ` · ${player.seat + 1}-й ход` : '';
 
   return (
     <div className={`card player-card ${isActive ? 'player-card--active' : ''}`}>
-      <div className={`player-card__avatar player-card__avatar--${colorClass}`}>
-        {initials}
+      <div
+        className="player-card__avatar"
+        style={{ background: player.color || '#6B7280' }}
+      >
+        {initials(player.name)}
       </div>
       <div className="player-card__info">
         <div className="player-card__name">
-          {player.name}
-          {player.team > 0 && (
-            <span className={`player-card__badge player-card__badge--${player.color}`}>
-              {player.color === 'blue' ? 'Синие' : 'Оранжевые'}
-            </span>
-          )}
+          <span className="player-card__name-text">{player.name}</span>
+          {isMe && <span className="player-card__badge player-card__badge--me">Вы</span>}
+          {player.isAdmin && <span className="player-card__badge player-card__badge--admin">Админ</span>}
+          {player.isBot && <span className="player-card__badge player-card__badge--bot">Бот</span>}
         </div>
-        <div className="player-card__rating">Рейтинг: {player.rating}</div>
+        <div className="player-card__rating">
+          {sideLabel}{seatLabel}
+          {!player.connected && !player.isBot && ' · не в сети'}
+        </div>
       </div>
       <div className={`player-card__timer ${isActive ? 'player-card__timer--active' : ''}`}>
-        {timerStr}
+        {formatTimer(timer)}
       </div>
     </div>
   );

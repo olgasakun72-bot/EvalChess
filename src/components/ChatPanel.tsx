@@ -4,11 +4,14 @@ import type { ChatMessage } from '../lib/types';
 interface ChatPanelProps {
   messages: ChatMessage[];
   onSend: (text: string, teamChat: boolean) => void;
-  playerName: string;
-  teamId: number;
+  mySide: 'w' | 'b' | null;
 }
 
-export default function ChatPanel({ messages, onSend, playerName, teamId }: ChatPanelProps) {
+function initials(name: string): string {
+  return name.split(/\s+/).filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase() || '?';
+}
+
+export default function ChatPanel({ messages, onSend, mySide }: ChatPanelProps) {
   const [tab, setTab] = useState<'all' | 'team'>('all');
   const [input, setInput] = useState('');
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -19,7 +22,9 @@ export default function ChatPanel({ messages, onSend, playerName, teamId }: Chat
     }
   }, [messages, tab]);
 
-  const filtered = messages.filter(m => tab === 'all' ? !m.teamChat : m.teamChat && (m.teamId === teamId));
+  const filtered = messages.filter(m =>
+    tab === 'all' ? !m.teamChat : (m.teamChat && m.side === mySide)
+  );
 
   function handleSend() {
     const text = input.trim();
@@ -31,13 +36,13 @@ export default function ChatPanel({ messages, onSend, playerName, teamId }: Chat
   return (
     <div className="chat-panel">
       <div className="chat-tabs">
-        <button 
+        <button
           className={`chat-tab ${tab === 'all' ? 'chat-tab--active' : ''}`}
           onClick={() => setTab('all')}
         >
           Общий
         </button>
-        <button 
+        <button
           className={`chat-tab ${tab === 'team' ? 'chat-tab--active' : ''}`}
           onClick={() => setTab('team')}
         >
@@ -46,22 +51,21 @@ export default function ChatPanel({ messages, onSend, playerName, teamId }: Chat
       </div>
       <div className="chat-messages" ref={messagesRef}>
         {filtered.length === 0 && (
-          <div style={{ fontSize: 13, color: '#9CA3AF', textAlign: 'center', padding: 20 }}>
+          <div className="chat-empty">
             {tab === 'all' ? 'Сообщений пока нет' : 'Чат команды пуст'}
           </div>
         )}
-        {filtered.map(msg => {
-          const initials = msg.playerName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
-          return (
-            <div key={msg.id} className="chat-message">
-              <div className="chat-message__avatar">{initials}</div>
-              <div className="chat-message__content">
-                <div className="chat-message__name">{msg.playerName}</div>
-                <div className="chat-message__text">{msg.text}</div>
-              </div>
+        {filtered.map(msg => (
+          <div key={msg.id} className="chat-message">
+            <div className="chat-message__avatar" style={{ background: msg.color || '#6B7280' }}>
+              {initials(msg.playerName)}
             </div>
-          );
-        })}
+            <div className="chat-message__content">
+              <div className="chat-message__name">{msg.playerName}</div>
+              <div className="chat-message__text">{msg.text}</div>
+            </div>
+          </div>
+        ))}
       </div>
       <div className="chat-input">
         <input

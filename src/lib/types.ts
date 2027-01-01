@@ -1,35 +1,59 @@
 export type PieceColor = 'w' | 'b';
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
+export type GameMode = '1v1' | '2v2';
+export type MoveClassification =
+  | 'brilliant'
+  | 'great'
+  | 'good'
+  | 'inaccuracy'
+  | 'mistake'
+  | 'blunder'
+  | null;
 
 export interface Piece {
   type: PieceType;
   color: PieceColor;
 }
 
-export interface Square {
-  row: number;
-  col: number;
-  piece: Piece | null;
-}
-
-export type GameMode = '1v1' | '2v2';
-
 export interface Player {
   id: string;
   name: string;
-  rating: number;
-  color: 'white' | 'blue' | 'orange';
-  team: number;
+  /** Deterministic avatar color derived from the player's IP */
+  color: string;
+  /** Chess side this player is playing; null when unassigned */
+  side: PieceColor | null;
+  /** 0 = white team, 1 = black team; null when unassigned */
+  team: number | null;
+  /** Turn order within the side (2v2: 0 or 1) */
+  seat: number;
+  isAdmin: boolean;
+  isBot: boolean;
+  connected: boolean;
 }
 
 export interface RoomState {
-  id: string;
+  roomId: string;
   code: string;
   mode: GameMode;
-  players: Player[];
-  turnIndex: number;
   timeControl: string;
+  fen: string;
+  moves: ServerMove[];
+  players: Player[];
+  activePlayerId: string | null;
+  myPlayerId: string | null;
   timers: number[];
+  status: 'waiting' | 'playing' | 'finished';
+  result: string | null;
+  botOwnerId?: string | null;
+  createdAt: number;
+}
+
+export interface ServerMove {
+  san: string;
+  from: string;
+  to: string;
+  color: PieceColor;
+  playerId: string;
 }
 
 export interface MoveRecord {
@@ -44,15 +68,6 @@ export interface MoveRecord {
   classification: MoveClassification;
 }
 
-export type MoveClassification =
-  | 'brilliant'
-  | 'great'
-  | 'good'
-  | 'inaccuracy'
-  | 'mistake'
-  | 'blunder'
-  | null;
-
 export interface Arrow {
   from: string;
   to: string;
@@ -62,10 +77,13 @@ export interface Arrow {
 
 export interface ChatMessage {
   id: string;
+  playerId: string;
   playerName: string;
+  color: string;
   text: string;
   teamChat: boolean;
-  teamId: number;
+  side: PieceColor | null;
+  teamId: number | null;
   timestamp: number;
 }
 

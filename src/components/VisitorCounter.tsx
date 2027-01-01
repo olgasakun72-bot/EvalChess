@@ -4,50 +4,37 @@ import {
   recordTodayVisit,
   getPageViews,
   getTodayViews,
-  getPeak,
   updatePeak,
-  startHeartbeat,
-  stopHeartbeat,
-  estimateOnlineNow,
 } from '../lib/counter';
+import { getServerOnline } from '../lib/ws';
 
 export default function VisitorCounter() {
   const [pageViews, setPageViews] = useState(0);
   const [todayViews, setTodayViews] = useState(0);
   const [peak, setPeak] = useState(0);
-  const [online, setOnline] = useState(0);
+  const [online, setOnline] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
     try {
-      const views = await getPageViews();
-      const today = await getTodayViews();
-      const newPeak = updatePeak(today);
-      const onlineNow = await estimateOnlineNow();
+      const [views, today, serverOnline] = await Promise.all([
+        getPageViews(),
+        getTodayViews(),
+        getServerOnline(),
+      ]);
       setPageViews(views);
       setTodayViews(today);
-      setPeak(newPeak);
-      setOnline(onlineNow);
+      setPeak(updatePeak(today));
+      setOnline(serverOnline);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    async function init() {
-      setLoading(true);
-      await recordPageView();
-      await recordTodayVisit();
-      startHeartbeat();
-      await refresh();
-    }
-    init();
-    // Refresh every 30s to feel "live"
+    recordPageView().then(recordTodayVisit).then(refresh);
     const interval = setInterval(refresh, 30_000);
-    return () => {
-      clearInterval(interval);
-      stopHeartbeat();
-    };
+    return () => clearInterval(interval);
   }, [refresh]);
 
   const format = (n: number): string => {
@@ -61,7 +48,7 @@ export default function VisitorCounter() {
       <div className="visitor-counter__item">
         <div className="visitor-counter__dot visitor-counter__dot--online" />
         <div>
-          <div className="visitor-counter__value">{loading ? '—' : format(online)}</div>
+          <div className="visitor-counter__value">{loading ? '—' : online === null ? '—' : format(online)}</div>
           <div className="visitor-counter__label">онлайн</div>
         </div>
       </div>
