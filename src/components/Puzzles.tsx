@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
-import { PUZZLES, getRandomPuzzle, type Puzzle } from '../lib/puzzles';
+import { getRandomPuzzle, type Puzzle } from '../lib/puzzles';
 
 interface PuzzlesProps {
   onClose: () => void;
@@ -12,25 +12,26 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
   const [currentPuzzle, setCurrentPuzzle] = useState<Puzzle | null>(null);
   const [game, setGame] = useState<Chess | null>(null);
   const [moveIdx, setMoveIdx] = useState(0);
+  const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [solved, setSolved] = useState(false);
   const [wrongMove, setWrongMove] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [solvedCount, setSolvedCount] = useState(0);
 
-  // Load a new puzzle
-  useEffect(() => {
-    loadNewPuzzle();
-  }, [difficulty]);
-
-  function loadNewPuzzle() {
-    const puzzle = getRandomPuzzle(difficulty);
+  const loadNewPuzzle = useCallback((level: 'easy' | 'medium' | 'hard', excludeId?: string) => {
+    const puzzle = getRandomPuzzle(level, excludeId);
     setCurrentPuzzle(puzzle);
     setGame(new Chess(puzzle.fen));
     setMoveIdx(0);
+    setLastMove(null);
     setSolved(false);
     setWrongMove(false);
     setShowHint(false);
-  }
+  }, []);
+
+  useEffect(() => {
+    loadNewPuzzle(difficulty);
+  }, [difficulty, loadNewPuzzle]);
 
   function handleDifficultyChange(d: 'easy' | 'medium' | 'hard') {
     setDifficulty(d);
@@ -39,22 +40,31 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
 
   function handleMove(from: string, to: string, promotion?: string) {
     if (solved || !game || !currentPuzzle) return;
-    
-    const expectedMove = currentPuzzle.solution[moveIdx];
-    const madeMove = from + to;
 
-    if (madeMove !== expectedMove) {
+    const expectedMove = currentPuzzle.solution[moveIdx];
+    const madeMove = from + to + (expectedMove.length === 5 ? (promotion || 'q') : '');
+
+    // Try executing the move to also accept any alternate mate-in-1 if applicable
+    const gameCopy = new Chess(game.fen());
+    let move;
+    try {
+      move = gameCopy.move({ from, to, promotion: promotion || 'q' });
+    } catch {
+      move = null;
+    }
+    if (!move) return;
+
+    const isExpected = madeMove === expectedMove;
+    const isAltMate = currentPuzzle.solution.length === 1 && currentPuzzle.theme.includes('Мат') && gameCopy.isCheckmate();
+
+    if (!isExpected && !isAltMate) {
       setWrongMove(true);
       setTimeout(() => setWrongMove(false), 1500);
       return;
     }
 
-    // Correct move
-    const gameCopy = new Chess(game.fen());
-    const move = gameCopy.move({ from, to, promotion: promotion as any || 'q' });
-    if (!move) return;
-
     setGame(gameCopy);
+    setLastMove({ from, to });
     const nextIdx = moveIdx + 1;
     setMoveIdx(nextIdx);
 
@@ -65,8 +75,11 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
   }
 
   if (!currentPuzzle || !game) {
-    return <div>Загрузка...</div>;
+    return null;
   }
+
+  // Keep orientation fixed to the side to move in the starting puzzle position
+  const puzzleSide: 'w' | 'b' = currentPuzzle.fen.split(' ')[1] === 'b' ? 'b' : 'w';
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -80,9 +93,8 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
             <button className="modal__close" onClick={onClose}>×</button>
           </div>
         </div>
-        
+
         <div className="modal__body">
-          {/* Difficulty selector */}
           <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
             {(['easy', 'medium', 'hard'] as const).map(d => (
               <button
@@ -95,7 +107,6 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
             ))}
           </div>
 
-          {/* Puzzle info */}
           <div style={{ marginBottom: 16, padding: 12, background: '#F9FAFB', borderRadius: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
               <span style={{ fontWeight: 600 }}>{currentPuzzle.title}</span>
@@ -104,25 +115,24 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
               </span>
             </div>
             <div style={{ fontSize: 12, color: '#6B7280' }}>
-              Тема: {currentPuzzle.theme} • Ход {moveIdx + 1} из {currentPuzzle.solution.length}
+              Тема: {currentPuzzle.theme} · Ход {puzzleSide === 'w' ? 'белых' : 'чёрных'}
             </div>
           </div>
 
-          {/* Board */}
-          <div style={{ position: 'relative', maxWidth: 560, margin: '0 auto' }}>
+          <div style={{ position: 'relative', maxWidth: 520, margin: '0 auto' }}>
             <ChessBoard
               game={game}
               onMove={handleMove}
               disabled={solved}
-              playerColor={game.turn() === 'w' ? 'w' : 'b'}
-              lastMove={null}
+              playerColor={puzzleSide}
+              lastMove={lastMove}
             />
             {wrongMove && (
               <div style={{
                 position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
                 background: 'rgba(239, 68, 68, 0.95)', color: 'white', padding: '12px 24px',
                 borderRadius: 10, fontWeight: 700, fontSize: 16, zIndex: 200,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.3)'
+                boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
               }}>
                 ✗ Неправильно!
               </div>
@@ -132,14 +142,13 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
                 position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
                 background: 'rgba(34, 197, 94, 0.95)', color: 'white', padding: '12px 24px',
                 borderRadius: 10, fontWeight: 700, fontSize: 16, zIndex: 200,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.3)'
+                boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
               }}>
                 ✓ Решено!
               </div>
             )}
           </div>
 
-          {/* Hint */}
           {!solved && !showHint && (
             <button
               className="btn btn--sm btn--secondary"
@@ -157,7 +166,7 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
         </div>
 
         <div className="modal__footer" style={{ justifyContent: 'space-between' }}>
-          <button className="btn btn--secondary" onClick={loadNewPuzzle}>
+          <button className="btn btn--secondary" onClick={() => loadNewPuzzle(difficulty, currentPuzzle.id)}>
             🔄 Другая задача
           </button>
           <button className="btn btn--primary" onClick={onClose}>

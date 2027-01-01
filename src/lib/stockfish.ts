@@ -79,14 +79,13 @@ const PST: Record<string, number[]> = {
   p: PST_PAWN, n: PST_KNIGHT, b: PST_BISHOP, r: PST_ROOK, q: PST_QUEEN, k: PST_KING
 };
 
-function sqToIndex(sq: string): number {
-  const col = sq.charCodeAt(0) - 97; // a=0
-  const row = parseInt(sq[1]) - 1;    // 1=0
-  return (7 - row) * 8 + col;
-}
-
 export function evaluatePosition(fen: string): number {
   const game = new Chess(fen);
+  if (game.isCheckmate()) {
+    return game.turn() === 'w' ? -10000 : 10000;
+  }
+  if (game.isDraw()) return 0;
+
   const board = game.board();
   let score = 0;
 
@@ -94,21 +93,20 @@ export function evaluatePosition(fen: string): number {
     for (let c = 0; c < 8; c++) {
       const piece = board[r][c];
       if (!piece) continue;
-      const idx = r * 8 + c;
-      const mirrorIdx = (7 - r) * 8 + c;
+      const whiteIdx = r * 8 + c;
+      const blackIdx = (7 - r) * 8 + c;
       const value = PIECE_VALUES[piece.type];
       const pst = PST[piece.type];
-      const positional = pst ? pst[mirrorIdx] : 0;
 
       if (piece.color === 'w') {
-        score += value + positional;
+        score += value + (pst ? pst[whiteIdx] : 0);
       } else {
-        score -= value + positional;
+        score -= value + (pst ? pst[blackIdx] : 0);
       }
     }
   }
 
-  // Mobility bonus (simplified)
+  // Slight tempo bonus
   const turnMultiplier = game.turn() === 'w' ? 1 : -1;
   score += turnMultiplier * 5;
 
