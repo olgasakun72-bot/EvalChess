@@ -19,17 +19,22 @@ import type {
 function AppInner() {
   const [gameMode, setGameMode] = useState<GameMode>('1v1');
   const [game, setGame] = useState(new Chess());
+  // players[0] = WHITE (bottom, "Вы"), players[1] = BLACK (top, "Соперник")
+  // In 2v2: [0]=W1, [1]=W2, [2]=B1, [3]=B2 — but we keep 1v1 layout simple
   const [players, setPlayers] = useState<Player[]>([
-    { id: '1', name: 'Вы', rating: 1500, color: 'orange', team: 1 },
-    { id: '2', name: 'Соперник', rating: 1480, color: 'blue', team: 0 }
+    { id: '1', name: 'Вы', rating: 1500, color: 'orange', team: 1 },     // WHITE — bottom
+    { id: '2', name: 'Соперник', rating: 1480, color: 'blue', team: 0 }  // BLACK — top
   ]);
   const [turnIndex, setTurnIndex] = useState(0);
   const [timers, setTimers] = useState<number[]>([600, 600]);
+  const [gameStarted, setGameStarted] = useState(false);
   const [moves, setMoves] = useState<MoveRecord[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [arrows, setArrows] = useState<Arrow[]>([]);
   const [evalState, setEvalState] = useState<EvalState | null>(null);
   const [roomCode, setRoomCode] = useState<string>('A8F2-C1');
+  const [joinCode, setJoinCode] = useState<string>('');
+  const [joinMessage, setJoinMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [activeMoveIndex, setActiveMoveIndex] = useState(-1);
@@ -61,17 +66,20 @@ function AppInner() {
   useEffect(() => { updateEval(new Chess().fen()); }, []);
 
   useEffect(() => {
-    if (game.isGameOver()) return;
+    if (game.isGameOver() || !gameStarted) return;
     const interval = setInterval(() => {
       setTimers(prev => {
         const nt = [...prev];
-        const cp = Math.floor(turnIndex / (gameMode === '2v2' ? 2 : 1));
-        if (nt[cp] > 0) nt[cp]--;
+        // Timer is tied to the COLOR of the side to move, not turnIndex
+        const whiteIdx = 0; // players[0] is WHITE
+        const blackIdx = 1; // players[1] is BLACK
+        const activeIdx = game.turn() === 'w' ? whiteIdx : blackIdx;
+        if (nt[activeIdx] > 0) nt[activeIdx]--;
         return nt;
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [turnIndex, gameMode, game]);
+  }, [turnIndex, gameStarted, game]);
 
   const handleMove = useCallback((from: string, to: string, promotion?: string) => {
     try {
@@ -80,8 +88,6 @@ function AppInner() {
       if (!move) return false;
 
       const evalBefore = evalState?.score || 0;
-      setGame(gameCopy);
-      setLastMove({ from, to });
 
       const newEval = evaluatePositionWithBestMove(gameCopy.fen());
       setEvalState({
@@ -105,7 +111,15 @@ function AppInner() {
 
       setMoves(prev => [...prev, moveRecord]);
       setActiveMoveIndex(moves.length);
-      setTurnIndex((turnIndex + 1) % players.length);
+      setLastMove({ from, to });
+      setGame(gameCopy);
+
+      // Start timer on first move
+      if (!gameStarted) setGameStarted(true);
+
+      // Turn index follows chess.turn() for the NEXT player
+      const nextTurn = gameCopy.turn() === 'w' ? 0 : 1;
+      setTurnIndex(nextTurn);
       setArrows([]);
 
       if (gameCopy.isGameOver()) {
@@ -127,6 +141,28 @@ function AppInner() {
       return true;
     } catch { return false; }
   }, [game, turnIndex, players, evalState, moves, gameMode]);
+
+  const handleJoinRoom = useCallback(() => {
+    const code = joinCode.trim().toUpperCase();
+    if (!code) {
+      setJoinMessage({ text: 'Введите код комнаты', error: true });
+      return;
+    }
+    if (code.length < 6) {
+      setJoinMessage({ text: 'Код должен содержать 6 символов', error: true });
+      return;
+    }
+    // Simulate joining a room
+    setRoomCode(code);
+    setGameStarted(false);
+    setGame(new Chess());
+    setMoves([]);
+    setChatMessages([]);
+    setArrows([]);
+    setTurnIndex(0);
+    setTimers([600, 600]);
+    setJoinMessage({ text: `Вы подключились к комнате ${code}`, error: false });
+  }, [joinCode]);
 
   const handleArrowDraw = useCallback((from: string, to: string) => {
     const currentPlayer = players[turnIndex];
@@ -186,8 +222,12 @@ function AppInner() {
   }, [replayGame, replayMoves, replayIndex]);
 
   const currentPlayer = players[turnIndex];
-  const topPlayer = players[0];
-  const bottomPlayer = players[players.length - 1];
+  // TOP card = BLACK (Соперник, index 1), BOTTOM card = WHITE (Вы, index 0)
+  const topPlayer = players[1];     // Black — above the board
+  const bottomPlayer = players[0];  // White — below the board
+  // Timer indices: 0 = white, 1 = black
+  const topTimerIdx = 1;      // black timer
+  const bottomTimerIdx = 0;   // white timer
   const activeTeamPlayer = gameMode === '2v2'
     ? players.filter(p => p.team === currentPlayer.team).map(p => p.name).join(' + ')
     : currentPlayer.name;
@@ -236,11 +276,11 @@ function AppInner() {
 
       <div className="game-layout">
         <div className="game-area">
-          {/* Top Player — opponent (Blue) */}
+          {/* Top Player — BLACK (Соперник, Синие) */}
           <PlayerCard
             player={topPlayer}
-            isActive={turnIndex === 0}
-            timer={timers[0]}
+            isActive={game.turn() === 'b' && gameStarted}
+            timer={timers[topTimerIdx]}
             position="top"
           />
 
@@ -268,11 +308,11 @@ function AppInner() {
             )}
           </div>
 
-          {/* Bottom Player — you (Orange) */}
+          {/* Bottom Player — WHITE (Вы, Оранжевые) */}
           <PlayerCard
             player={bottomPlayer}
-            isActive={turnIndex === players.length - 1}
-            timer={timers[timers.length - 1]}
+            isActive={game.turn() === 'w' && gameStarted}
+            timer={timers[bottomTimerIdx]}
             position="bottom"
           />
         </div>
@@ -323,6 +363,32 @@ function AppInner() {
                   Копировать
                 </button>
               </div>
+              <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+                <input
+                  className="invite-widget__input"
+                  placeholder="Введите код комнаты"
+                  value={joinCode}
+                  onChange={e => setJoinCode(e.target.value.toUpperCase().slice(0, 7))}
+                  onKeyDown={e => e.key === 'Enter' && handleJoinRoom()}
+                  style={{
+                    flex: 1, padding: '8px 12px', border: '1px solid var(--border)',
+                    borderRadius: 10, fontSize: 13, fontFamily: "'JetBrains Mono', monospace",
+                    fontWeight: 700, letterSpacing: 1, outline: 'none'
+                  }}
+                />
+                <button
+                  className="invite-widget__copy"
+                  onClick={handleJoinRoom}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  Войти
+                </button>
+              </div>
+              {joinMessage && (
+                <div style={{ marginTop: 8, fontSize: 12, color: joinMessage.error ? '#EF4444' : '#22C55E' }}>
+                  {joinMessage.text}
+                </div>
+              )}
             </div>
           </div>
         </div>
