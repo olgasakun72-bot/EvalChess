@@ -151,12 +151,12 @@ export default function Trainer({ onClose }: TrainerProps) {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ padding: 12, background: '#F9FAFB', borderRadius: 10 }}>
-              <div style={{ fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
+            <div style={{ padding: 12, background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 10 }}>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
                 Оценка позиции
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 24, fontWeight: 700, color: '#1A1D23' }}>
+                <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 24, fontWeight: 700, color: 'var(--text)' }}>
                   {currentEval > 0 ? '+' : ''}{currentEval.toFixed(2)}
                 </span>
                 {lastEntry?.classification && (
@@ -168,11 +168,11 @@ export default function Trainer({ onClose }: TrainerProps) {
             </div>
 
             {showBestMove && bestMoveHint && (
-              <div style={{ padding: 12, background: '#EEF2FF', borderRadius: 10 }}>
-                <div style={{ fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
+              <div style={{ padding: 12, background: 'var(--accent-light)', borderRadius: 10 }}>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
                   Лучший ход
                 </div>
-                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 16, fontWeight: 700, color: '#4F46E5' }}>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 16, fontWeight: 700, color: 'var(--accent)' }}>
                   {bestMoveHint}
                 </div>
               </div>
@@ -191,17 +191,17 @@ export default function Trainer({ onClose }: TrainerProps) {
             </div>
 
             <div style={{ flex: 1, overflow: 'hidden' }}>
-              <div style={{ fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>
                 История ходов ({moveHistory.length})
               </div>
               <div style={{ maxHeight: 200, overflowY: 'auto' }}>
                 {moveHistory.length === 0 && (
-                  <div style={{ fontSize: 12, color: '#9CA3AF', textAlign: 'center', padding: 20 }}>
+                  <div style={{ fontSize: 12, color: 'var(--text-light)', textAlign: 'center', padding: 20 }}>
                     Сделайте первый ход
                   </div>
                 )}
                 {moveHistory.map((m, i) => (
-                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 8px', fontSize: 13, borderBottom: '1px solid #F3F4F6' }}>
+                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 8px', fontSize: 13, borderBottom: '1px solid var(--border)' }}>
                     <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 600 }}>
                       {Math.floor(i / 2) + 1}{i % 2 === 0 ? '.' : '...'} {m.san}
                     </span>
@@ -213,7 +213,7 @@ export default function Trainer({ onClose }: TrainerProps) {
               </div>
             </div>
 
-            <div style={{ padding: 12, background: '#FEF3C7', borderRadius: 10, fontSize: 12 }}>
+            <div style={{ padding: 12, background: 'var(--yellow-light)', borderRadius: 10, fontSize: 12 }}>
               <strong>💡 Советы:</strong>
               <ul style={{ margin: '8px 0 0 16px', padding: 0 }}>
                 <li>Контролируйте центр (e4, d4, e5, d5)</li>

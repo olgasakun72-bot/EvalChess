@@ -107,14 +107,14 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
             ))}
           </div>
 
-          <div style={{ marginBottom: 16, padding: 12, background: '#F9FAFB', borderRadius: 10 }}>
+          <div style={{ marginBottom: 16, padding: 12, background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
               <span style={{ fontWeight: 600 }}>{currentPuzzle.title}</span>
-              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: '#6B7280' }}>
+              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: 'var(--text-muted)' }}>
                 Рейтинг: {currentPuzzle.rating}
               </span>
             </div>
-            <div style={{ fontSize: 12, color: '#6B7280' }}>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               Тема: {currentPuzzle.theme} · Ход {puzzleSide === 'w' ? 'белых' : 'чёрных'}
             </div>
           </div>
@@ -159,7 +159,7 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
             </button>
           )}
           {showHint && (
-            <div style={{ marginTop: 12, padding: 10, background: '#FEF3C7', borderRadius: 8, fontSize: 13 }}>
+            <div style={{ marginTop: 12, padding: 10, background: 'var(--yellow-light)', borderRadius: 8, fontSize: 13 }}>
               <strong>Подсказка:</strong> {currentPuzzle.hint}
             </div>
           )}

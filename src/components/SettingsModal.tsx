@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { measureServerPing, type WsStatus } from '../lib/ws';
 import type { SidePreference } from '../lib/types';
+
+export type ThemeMode = 'light' | 'dark';
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -12,6 +14,10 @@ interface SettingsModalProps {
   onSaveNickname: (name: string) => void;
   showCoordinates: boolean;
   onToggleCoordinates: (v: boolean) => void;
+  animations: boolean;
+  onToggleAnimations: (v: boolean) => void;
+  theme: ThemeMode;
+  onChangeTheme: (t: ThemeMode) => void;
   defaultSide: SidePreference;
   onChangeDefaultSide: (s: SidePreference) => void;
 }
@@ -33,6 +39,10 @@ export default function SettingsModal({
   onSaveNickname,
   showCoordinates,
   onToggleCoordinates,
+  animations,
+  onToggleAnimations,
+  theme,
+  onChangeTheme,
   defaultSide,
   onChangeDefaultSide,
 }: SettingsModalProps) {
@@ -40,6 +50,14 @@ export default function SettingsModal({
   const [nickInput, setNickInput] = useState(profile.name);
   const [pingResult, setPingResult] = useState<string | null>(null);
   const [pinging, setPinging] = useState(false);
+
+  useEffect(() => {
+    setUrlInput(wsUrl);
+  }, [wsUrl]);
+
+  useEffect(() => {
+    setNickInput(profile.name);
+  }, [profile.name]);
 
   const handleTestPing = async () => {
     const target = urlInput.trim();
@@ -67,14 +85,14 @@ export default function SettingsModal({
           {/* Server section */}
           <div className="settings-section">
             <div className="settings-section__head">
-              <span className="settings-section__title">Сервер синхронизации</span>
+              <span className="settings-section__title">🌐 Сервер синхронизации</span>
               <span className={`settings-status settings-status--${wsStatus}`}>
                 <span className={`conn-dot conn-dot--${wsStatus}`} />
                 {STATUS_TEXT[wsStatus]}
               </span>
             </div>
 
-            <label>Адрес WebSocket-сервера (Cloudflare Workers / Render / локальный)</label>
+            <label>Адрес сервера (Cloudflare Workers / Render / локальный)</label>
             <input
               value={urlInput}
               onChange={e => setUrlInput(e.target.value)}
@@ -115,7 +133,7 @@ export default function SettingsModal({
                 className="btn btn--sm btn--primary"
                 onClick={() => onConnectServer(urlInput)}
               >
-                Подключиться
+                Сохранить и подключиться
               </button>
               <button
                 type="button"
@@ -130,9 +148,8 @@ export default function SettingsModal({
             </div>
 
             <p className="modal__hint">
-              Для мгновенного отклика (20–50 мс без «сна») задеплойте готовый воркер из папки{' '}
-              <code>cloudflare/</code> на бесплатный Cloudflare Workers и вставьте сюда выданный адрес{' '}
-              <code>wss://….workers.dev/ws</code>.
+              Можно вставлять адрес Cloudflare Workers как с <code>https://</code>, так и с{' '}
+              <code>wss://</code> — путь <code>/ws</code> добавится автоматически.
             </p>
           </div>
 
@@ -168,7 +185,25 @@ export default function SettingsModal({
           {/* Interface section */}
           <div className="settings-section">
             <div className="settings-section__head">
-              <span className="settings-section__title">Интерфейс и партии</span>
+              <span className="settings-section__title">Внешний вид и партии</span>
+            </div>
+
+            <label>Тема оформления</label>
+            <div className="theme-picker">
+              <button
+                type="button"
+                className={`side-picker__btn ${theme === 'light' ? 'side-picker__btn--active' : ''}`}
+                onClick={() => onChangeTheme('light')}
+              >
+                ☀️ Светлая
+              </button>
+              <button
+                type="button"
+                className={`side-picker__btn ${theme === 'dark' ? 'side-picker__btn--active' : ''}`}
+                onClick={() => onChangeTheme('dark')}
+              >
+                🌙 Ночная
+              </button>
             </div>
 
             <label>Сторона по умолчанию при новой партии</label>
@@ -188,6 +223,15 @@ export default function SettingsModal({
                 </button>
               ))}
             </div>
+
+            <label className="settings-toggle">
+              <input
+                type="checkbox"
+                checked={animations}
+                onChange={e => onToggleAnimations(e.target.checked)}
+              />
+              <span>Плавные анимации ходов</span>
+            </label>
 
             <label className="settings-toggle">
               <input

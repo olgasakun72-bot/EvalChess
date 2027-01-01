@@ -69,20 +69,20 @@ export function getWsStatus(): WsStatus {
   return status;
 }
 
-/** Resolve server URL: ?ws=... > VITE_WS_URL > saved setting > local proxy/host.
+/** Resolve server URL: ?ws=... > saved setting > VITE_WS_URL > local proxy/host.
  *  Returns null on GitHub Pages when no external server is configured. */
 export function getWsUrl(): string | null {
   const params = new URLSearchParams(window.location.search);
   const fromQuery = params.get('ws');
   if (fromQuery) return normalizeWsUrl(fromQuery);
 
-  const fromEnv = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
-  if (fromEnv) return normalizeWsUrl(fromEnv);
-
   try {
     const stored = localStorage.getItem(WS_URL_STORAGE_KEY);
     if (stored) return normalizeWsUrl(stored);
   } catch { /* */ }
+
+  const fromEnv = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+  if (fromEnv) return normalizeWsUrl(fromEnv);
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const host = window.location.hostname;
@@ -94,9 +94,25 @@ export function getWsUrl(): string | null {
 
 function normalizeWsUrl(input: string): string {
   const trimmed = input.trim();
-  if (/^wss?:\/\//i.test(trimmed)) return trimmed;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed.replace(/^http/i, 'ws');
-  return `ws://${trimmed}`;
+  if (!trimmed) return '';
+  let url: string;
+  if (/^wss?:\/\//i.test(trimmed)) {
+    url = trimmed;
+  } else if (/^https?:\/\//i.test(trimmed)) {
+    url = trimmed.replace(/^http/i, 'ws');
+  } else {
+    const isLocal = /^(localhost|127\.|10\.|192\.168\.|0\.0\.0\.0)/i.test(trimmed);
+    url = `${isLocal ? 'ws' : 'wss'}://${trimmed}`;
+  }
+  // Ensure bare host URLs (e.g. https://evalchess-ws.foo.workers.dev) point to /ws
+  try {
+    const parsed = new URL(url);
+    if (!parsed.pathname || parsed.pathname === '/') {
+      parsed.pathname = '/ws';
+      return parsed.toString();
+    }
+  } catch { /* keep as-is */ }
+  return url;
 }
 
 export function setWsUrl(url: string) {

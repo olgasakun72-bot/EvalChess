@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import type { Chess, Square as ChessJsSquare } from 'chess.js';
 import PieceSvg from './PieceSvg';
 import type { Arrow, PieceType } from '../lib/types';
@@ -13,6 +13,7 @@ interface ChessBoardProps {
   playerColor?: 'w' | 'b';
   lastMove?: { from: string; to: string } | null;
   coordinates?: boolean;
+  animations?: boolean;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -32,9 +33,34 @@ function arrowMarker(id: string, color: string) {
   );
 }
 
+interface PieceGlide {
+  dx: number;
+  dy: number;
+  seq: number;
+}
+
+interface CaptureFx {
+  sq: string;
+  color: 'w' | 'b';
+  type: PieceType;
+  seq: number;
+}
+
+function snapshotPieces(game: Chess): Map<string, { color: 'w' | 'b'; type: PieceType }> {
+  const map = new Map<string, { color: 'w' | 'b'; type: PieceType }>();
+  const b = game.board();
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = b[r][c];
+      if (p) map.set(FILES[c] + RANKS[r], { color: p.color, type: p.type });
+    }
+  }
+  return map;
+}
+
 export default function ChessBoard({
   game, onMove, disabled = false, arrows = [], onArrowDraw,
-  playerColor = 'w', lastMove, coordinates = true,
+  playerColor = 'w', lastMove, coordinates = true, animations = true,
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
@@ -43,9 +69,16 @@ export default function ChessBoard({
   const [arrowStart, setArrowStart] = useState<string | null>(null);
   const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string } | null>(null);
+  const [glides, setGlides] = useState<Record<string, PieceGlide>>({});
+  const [captureFx, setCaptureFx] = useState<CaptureFx | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const suppressClickRef = useRef(false);
+  const lastDragMoveRef = useRef<{ from: string; to: string; at: number } | null>(null);
+  const prevFenRef = useRef<string>(game.fen());
+  const prevPiecesRef = useRef<Map<string, { color: 'w' | 'b'; type: PieceType }>>(snapshotPieces(game));
+  const animSeqRef = useRef(0);
   const flipped = playerColor === 'b';
+  const currentFen = game.fen();
 
   const board = game.board();
   const turn = game.turn();
@@ -101,13 +134,102 @@ export default function ChessBoard({
   useEffect(() => {
     clearSelection();
     setPendingPromotion(null);
-  }, [game.fen(), clearSelection]);
+  }, [currentFen, clearSelection]);
 
-  const attemptMove = useCallback((from: string, to: string) => {
+  // Trigger smooth glide + capture burst animation when a piece moves
+  useLayoutEffect(() => {
+    if (prevFenRef.current === currentFen) return;
+    prevFenRef.current = currentFen;
+    const prevPieces = prevPiecesRef.current;
+    prevPiecesRef.current = snapshotPieces(game);
+
+    if (!animations || !lastMove?.from || !lastMove?.to) {
+      setGlides({});
+      setCaptureFx(null);
+      return;
+    }
+
+    const seq = ++animSeqRef.current;
+    const movedPiece = game.get(lastMove.to as ChessJsSquare);
+
+    // Detect regular capture or en-passant capture
+    let nextCapture: CaptureFx | null = null;
+    const prevAtTo = prevPieces.get(lastMove.to);
+    if (prevAtTo && movedPiece && prevAtTo.color !== movedPiece.color) {
+      nextCapture = { sq: lastMove.to, color: prevAtTo.color, type: prevAtTo.type, seq };
+    } else if (
+      movedPiece?.type === 'p' &&
+      lastMove.from[0] !== lastMove.to[0] &&
+      !prevAtTo
+    ) {
+      const epSq = lastMove.to[0] + lastMove.from[1];
+      const epVictim = prevPieces.get(epSq);
+      if (epVictim && epVictim.color !== movedPiece.color) {
+        nextCapture = { sq: epSq, color: epVictim.color, type: epVictim.type, seq };
+      }
+    }
+    setCaptureFx(nextCapture);
+
+    const recentDrag = lastDragMoveRef.current;
+    const wasDragged = Boolean(
+      recentDrag &&
+      recentDrag.from === lastMove.from &&
+      recentDrag.to === lastMove.to &&
+      Date.now() - recentDrag.at < 450
+    );
+
+    if (wasDragged) {
+      lastDragMoveRef.current = null;
+      setGlides({});
+    } else {
+      const fromVis = sqToVisualCoord(lastMove.from);
+      const toVis = sqToVisualCoord(lastMove.to);
+      const nextGlides: Record<string, PieceGlide> = {
+        [lastMove.to]: {
+          dx: (fromVis.col - toVis.col) * 100,
+          dy: (fromVis.row - toVis.row) * 100,
+          seq,
+        },
+      };
+
+      // Animate castling rook alongside the king
+      if (movedPiece?.type === 'k') {
+        const castleMap: Record<string, [string, string]> = {
+          'e1-g1': ['h1', 'f1'],
+          'e1-c1': ['a1', 'd1'],
+          'e8-g8': ['h8', 'f8'],
+          'e8-c8': ['a8', 'd8'],
+        };
+        const rookPair = castleMap[`${lastMove.from}-${lastMove.to}`];
+        if (rookPair) {
+          const [rFrom, rTo] = rookPair;
+          const rFromVis = sqToVisualCoord(rFrom);
+          const rToVis = sqToVisualCoord(rTo);
+          nextGlides[rTo] = {
+            dx: (rFromVis.col - rToVis.col) * 100,
+            dy: (rFromVis.row - rToVis.row) * 100,
+            seq,
+          };
+        }
+      }
+      setGlides(nextGlides);
+    }
+
+    const timer = setTimeout(() => {
+      setGlides(curr => (curr[lastMove.to]?.seq === seq ? {} : curr));
+      setCaptureFx(curr => (curr?.seq === seq ? null : curr));
+    }, 360);
+    return () => clearTimeout(timer);
+  }, [currentFen, lastMove?.from, lastMove?.to, flipped, animations]);
+
+  const attemptMove = useCallback((from: string, to: string, viaDrag = false) => {
     const piece = game.get(from as ChessJsSquare);
     if (piece?.type === 'p' && (to[1] === '1' || to[1] === '8')) {
       setPendingPromotion({ from, to });
       return;
+    }
+    if (viaDrag) {
+      lastDragMoveRef.current = { from, to, at: Date.now() };
     }
     onMove(from, to);
   }, [game, onMove]);
@@ -172,7 +294,7 @@ export default function ChessBoard({
         const moves = getLegalMovesFrom(dragPiece.sq);
         suppressClickRef.current = true;
         if (targetSq && targetSq !== dragPiece.sq && moves.includes(targetSq)) {
-          attemptMove(dragPiece.sq, targetSq);
+          attemptMove(dragPiece.sq, targetSq, true);
         }
         setSelected(null);
         setLegalMoves([]);
@@ -237,6 +359,12 @@ export default function ChessBoard({
           if (isLastMove) className += ' square--last-move';
           if (dragOver === sq && dragPiece?.active) className += ' square--drag-over';
 
+          const glide = glides[sq];
+          const glideStyle = glide
+            ? ({ '--from-x': `${glide.dx}%`, '--from-y': `${glide.dy}%` } as CSSProperties)
+            : undefined;
+          const isCaptureHere = captureFx && captureFx.sq === sq;
+
           return (
             <div
               key={sq}
@@ -245,8 +373,22 @@ export default function ChessBoard({
               onContextMenu={(e) => handleContextMenu(e, row, col)}
               onMouseDown={(e) => handleMouseDown(e, row, col)}
             >
+              {isCaptureHere && (
+                <>
+                  <span key={`burst-${captureFx.seq}`} className="capture-burst" />
+                  <span key={`ghost-${captureFx.seq}`} className="captured-ghost">
+                    <PieceSvg color={captureFx.color} type={captureFx.type} className="square__piece" />
+                  </span>
+                </>
+              )}
               {piece && !isDraggingThis && (
-                <PieceSvg color={piece.color} type={piece.type} className="square__piece" />
+                <span
+                  key={glide ? `g-${glide.seq}` : 'static'}
+                  className={`square__piece-wrap ${glide ? 'square__piece-wrap--glide' : ''}`}
+                  style={glideStyle}
+                >
+                  <PieceSvg color={piece.color} type={piece.type} className="square__piece" />
+                </span>
               )}
               {coordinates && isFile && (
                 <span className="square__coord square__coord--file">{FILES[col]}</span>
