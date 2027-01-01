@@ -148,6 +148,16 @@ body {
   overflow: hidden;
 }
 
+/* Game Area — строго по ширине доски */
+.game-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(70vh, 560px);
+  max-width: 100%;
+  margin: 0 auto;
+}
+
 /* Player Card */
 .player-card {
   display: flex;
@@ -155,6 +165,8 @@ body {
   gap: 14px;
   padding: 14px 18px;
   margin-bottom: 16px;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .player-card--active {
@@ -229,8 +241,8 @@ body {
 
 .board-wrapper {
   position: relative;
-  width: min(70vh, 560px);
-  height: min(70vh, 560px);
+  width: 100%;
+  aspect-ratio: 1 / 1;
 }
 
 .chess-board {
