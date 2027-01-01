@@ -1,6 +1,10 @@
 # ♛ EvalChess
 
+[![Deploy to GitHub Pages](https://github.com/olgasakun72-bot/EvalChess/actions/workflows/deploy.yml/badge.svg)](https://github.com/olgasakun72-bot/EvalChess/actions/workflows/deploy.yml)
+
 Современное веб-приложение для игры в шахматы с поддержкой классических дуэлей 1×1 и флагманского командного режима 2×2 («Дуэль на четверых»).
+
+**🌐 Live: https://olgasakun72-bot.github.io/EvalChess/**
 
 ## 🎯 Возможности
 
@@ -40,19 +44,10 @@
 
 ## 🚀 Запуск
 
-### Установка зависимостей
+### Локальная разработка
+
 ```bash
 npm install
-```
-
-### Запуск WebSocket сервера
-```bash
-npm run server
-```
-Сервер запустится на порту `3001`
-
-### Запуск dev-сервера
-```bash
 npm run dev
 ```
 Приложение откроется на `http://localhost:5173`
@@ -61,6 +56,36 @@ npm run dev
 ```bash
 npm run build
 ```
+
+## 🌐 Деплой на GitHub Pages
+
+Автоматический деплой настроен через GitHub Actions.
+
+### Настройка в GitHub
+
+1. Откройте репозиторий на GitHub
+2. Перейдите в **Settings** → **Pages**
+3. В разделе **Build and deployment**:
+   - Source: **GitHub Actions**
+4. После мержа PR в `main` автоматически запустится деплой
+
+### Локальный запуск для GitHub Pages
+
+```bash
+BASE_URL=/EvalChess/ npm run build
+# Или просто:
+npm run build
+```
+
+### Счётчик посетителей
+
+Приложение использует бесплатный API `countapi.xyz` для отслеживания:
+- **Онлайн** — примерное количество активных пользователей
+- **Сегодня** — визиты за текущий день
+- **Пик** — максимальное количество визитов за день
+- **Всего** — общее число посещений
+
+Для настоящего realtime-счётчика можно подключить Supabase Realtime.
 
 ## 🛠 Технологический стек
 
