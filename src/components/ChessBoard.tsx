@@ -12,6 +12,15 @@ import SvgIcon from './SvgIcon';
 import { getBadgeColor, getBadgeIconUrl, getBadgeLabel } from '../lib/evaluation';
 import type { Arrow, MoveClassification, PieceColor, PieceType } from '../lib/types';
 
+export interface BoardIntroBanner {
+  whiteName: string;
+  blackName: string;
+  whiteElo?: number;
+  blackElo?: number;
+  timeControl: string;
+  mySide?: 'w' | 'b' | null;
+}
+
 interface ChessBoardProps {
   game: Chess;
   onMove: (from: string, to: string, promotion?: string) => void | boolean;
@@ -28,6 +37,10 @@ interface ChessBoardProps {
   allowCalcMode?: boolean;
   /** Called with temporary FEN during Ctrl calculation, or null when Ctrl is released */
   onPreviewFenChange?: (fen: string | null) => void;
+  /** Unique key that triggers the staggered piece-cascade & matchup start animation */
+  introKey?: string | null;
+  /** Matchup info rendered inside the non-blocking start-of-game banner */
+  introBanner?: BoardIntroBanner | null;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -148,6 +161,8 @@ export default function ChessBoard({
   animations = true,
   allowCalcMode = false,
   onPreviewFenChange,
+  introKey = null,
+  introBanner = null,
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
@@ -163,6 +178,29 @@ export default function ChessBoard({
   const [arrowStart, setArrowStart] = useState<string | null>(null);
   const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string; isCalc?: boolean } | null>(null);
+
+  // ---- Cinematic start-of-game animation (staggered piece cascade + board shimmer + VS banner) ----
+  const [introActive, setIntroActive] = useState(false);
+  const lastIntroKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!introKey || !animations) {
+      setIntroActive(false);
+      return;
+    }
+    if (lastIntroKeyRef.current === introKey) return;
+    lastIntroKeyRef.current = introKey;
+    setIntroActive(true);
+    const timer = setTimeout(() => setIntroActive(false), 1650);
+    return () => clearTimeout(timer);
+  }, [introKey, animations]);
+
+  // Dismiss intro early as soon as a move is played so it never lingers during active play
+  useEffect(() => {
+    if (lastMove && introActive) {
+      setIntroActive(false);
+    }
+  }, [lastMove, introActive]);
 
   // ---- Ctrl + LMB interactive calculation sandbox ----
   const [ctrlHeld, setCtrlHeld] = useState(false);
@@ -600,12 +638,12 @@ export default function ChessBoard({
 
   return (
     <div
-      className={`board-wrapper ${isCalcMode ? 'board-wrapper--calc' : ''}`}
+      className={`board-wrapper ${isCalcMode ? 'board-wrapper--calc' : ''} ${introActive ? 'board-wrapper--intro' : ''}`}
       onMouseMove={handleBoardMouseMove}
       onContextMenu={e => e.preventDefault()}
     >
       <div className="chess-board" ref={boardRef}>
-        {rows.map(row => cols.map(col => {
+        {rows.map((row, vRow) => cols.map((col, vCol) => {
           const sq = coordToSq(row, col);
           const piece = board[row][col];
           const light = (row + col) % 2 === 0;
@@ -628,6 +666,7 @@ export default function ChessBoard({
           if (dragOver === sq && dragPiece?.active) className += ' square--drag-over';
 
           const isCaptureHere = captureFx && captureFx.sq === sq;
+          const introDelayMs = (vRow + vCol) * 24;
 
           return (
             <div
@@ -647,8 +686,15 @@ export default function ChessBoard({
               )}
               {piece && !isDraggingThis && (
                 <span
-                  className="square__piece-wrap"
-                  style={isGlidingHere ? { opacity: 0 } : undefined}
+                  key={introActive ? `intro-${introKey}-${sq}` : `static-${sq}`}
+                  className={`square__piece-wrap ${introActive ? 'square__piece-wrap--intro' : ''}`}
+                  style={
+                    isGlidingHere
+                      ? { opacity: 0 }
+                      : introActive
+                        ? { animationDelay: `${introDelayMs}ms` }
+                        : undefined
+                  }
                 >
                   <PieceSvg color={piece.color} type={piece.type} className="square__piece" />
                 </span>
@@ -663,6 +709,50 @@ export default function ChessBoard({
           );
         }))}
       </div>
+
+      {/* Cinematic game-start shimmer + floating VS matchup card (non-blocking pointer-events: none) */}
+      {introActive && (
+        <>
+          <div key={`shimmer-${introKey}`} className="board-intro-shimmer" aria-hidden="true" />
+          {introBanner && (
+            <div key={`banner-${introKey}`} className="board-intro-overlay" aria-hidden="true">
+              <div className="board-intro-card">
+                <div className="board-intro-card__emblem">
+                  <SvgIcon name="crown" size={26} />
+                </div>
+                <div className="board-intro-card__eyebrow">Партия началась</div>
+                <div className="board-intro-card__matchup">
+                  <div className="board-intro-card__player">
+                    <span className="board-intro-card__dot board-intro-card__dot--w" />
+                    <span className="board-intro-card__name">{introBanner.whiteName}</span>
+                    {typeof introBanner.whiteElo === 'number' && (
+                      <span className="board-intro-card__elo">{introBanner.whiteElo}</span>
+                    )}
+                  </div>
+                  <span className="board-intro-card__vs">VS</span>
+                  <div className="board-intro-card__player">
+                    <span className="board-intro-card__dot board-intro-card__dot--b" />
+                    <span className="board-intro-card__name">{introBanner.blackName}</span>
+                    {typeof introBanner.blackElo === 'number' && (
+                      <span className="board-intro-card__elo">{introBanner.blackElo}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="board-intro-card__meta">
+                  <span className="board-intro-card__pill">{introBanner.timeControl}</span>
+                  <span className="board-intro-card__side">
+                    {introBanner.mySide === 'w'
+                      ? 'Вы играете белыми — ваш ход!'
+                      : introBanner.mySide === 'b'
+                        ? 'Вы играете чёрными'
+                        : 'Удачной партии!'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       {/* Dedicated GPU-composited top-level piece glide layer (never clips!) */}
       {glideItems.length > 0 && (

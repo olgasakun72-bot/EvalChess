@@ -2843,7 +2843,257 @@ body,
   flex-shrink: 0;
 }
 
+/* ---- Cinematic Game-Start Animation (Piece Cascade + Board Shimmer + VS Card) ---- */
+.board-wrapper--intro {
+  animation: boardIntroFrame 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes boardIntroFrame {
+  0% {
+    transform: scale(0.968);
+    box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.45), var(--shadow-lg);
+  }
+  55% {
+    transform: scale(1.006);
+    box-shadow: 0 0 0 10px rgba(79, 70, 229, 0.12), var(--shadow-lg);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+.square__piece-wrap--intro {
+  opacity: 0;
+  animation: pieceIntroDrop 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes pieceIntroDrop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -24%, 0) scale(0.72);
+    filter: drop-shadow(0 12px 10px rgba(0, 0, 0, 0.32));
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, 3%, 0) scale(1.06);
+    filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.18));
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: none;
+  }
+}
+
+.board-intro-shimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 42;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.board-intro-shimmer::before {
+  content: '';
+  position: absolute;
+  top: -40%;
+  left: -80%;
+  width: 65%;
+  height: 180%;
+  background: linear-gradient(
+    112deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.04) 30%,
+    rgba(255, 255, 255, 0.34) 50%,
+    rgba(99, 102, 241, 0.16) 62%,
+    transparent 100%
+  );
+  transform: skewX(-18deg);
+  animation: boardShimmerSweep 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+}
+
+@keyframes boardShimmerSweep {
+  0% {
+    transform: translateX(-20%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(360%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.board-intro-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 65;
+  padding: 16px;
+}
+
+.board-intro-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 24px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(79, 70, 229, 0.24);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.26), 0 0 0 1px rgba(255, 255, 255, 0.5) inset;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  max-width: 92%;
+  animation: introCardChoreo 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes introCardChoreo {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.86);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1.02);
+  }
+  28% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+  }
+}
+
+.board-intro-card__emblem {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(79, 70, 229, 0.16), rgba(245, 158, 11, 0.2));
+  border: 1px solid rgba(79, 70, 229, 0.28);
+  box-shadow: 0 0 22px rgba(79, 70, 229, 0.25);
+  animation: introEmblemPop 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+@keyframes introEmblemPop {
+  0% { transform: scale(0.4) rotate(-18deg); opacity: 0; }
+  65% { transform: scale(1.12) rotate(4deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+
+.board-intro-card__eyebrow {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+}
+
+.board-intro-card__matchup {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.board-intro-card__player {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.board-intro-card__dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.board-intro-card__dot--w {
+  background: #FFFFFF;
+  border: 2px solid #475569;
+}
+
+.board-intro-card__dot--b {
+  background: #111827;
+  border: 2px solid #94A3B8;
+}
+
+.board-intro-card__elo {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.18);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.board-intro-card__vs {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, #4F46E5, #7C3AED);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.board-intro-card__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.board-intro-card__pill {
+  font-weight: 700;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--accent-light);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.board-intro-card__side {
+  font-weight: 600;
+  color: var(--text);
+}
+
 /* ---- Night & Pitch-Black overrides for new elements ---- */
+:root[data-theme="night"] .board-intro-card {
+  background: rgba(20, 26, 40, 0.92);
+  border-color: rgba(129, 140, 248, 0.32);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+}
+
+:root[data-theme="black"] .board-intro-card {
+  background: rgba(10, 10, 12, 0.94);
+  border-color: rgba(129, 140, 248, 0.35);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+}
+
 :root[data-theme="night"] .game-over-modal__stat,
 :root[data-theme="black"] .game-over-modal__stat {
   background: rgba(255, 255, 255, 0.04);
@@ -2861,6 +3111,11 @@ body,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .board-wrapper--intro,
+  .square__piece-wrap--intro,
+  .board-intro-shimmer::before,
+  .board-intro-card,
+  .board-intro-card__emblem,
   .capture-burst,
   .captured-ghost,
   .square--check,

@@ -7,8 +7,9 @@ import type { BotDifficulty } from './types';
  *  - Iterative Deepening Negamax + Alpha-Beta + Transposition Table
  *  - Killer Moves + History Heuristic + Late Move Reductions (LMR) + Check Extensions
  *  - Exact Multi-Attacker Static Exchange Evaluation (SEE) with Pin & X-ray Battery awareness
+ *  - Practical Development, Anti-Compulsive-Capture, Post-Capture Consequence Verification
  *  - Removing-the-Defender / Overloading / Fork / Passed-Pawn / King-Safety / Endgame evaluation
- *  - Curated Opening Book for Club & Master bots
+ *  - Curated Opening Book for Amateur, Club & Master bots
  *
  * Only strictly legal moves from chess.js are ever evaluated or played —
  * blocked, pinned, or otherwise illegal piece moves are never considered.
@@ -27,16 +28,14 @@ const FLAT_VALUES = [0, 100, 320, 330, 500, 900, 20000];
 const TYPE_TO_CODE: Record<string, number> = { p: 1, n: 2, b: 3, r: 4, q: 5, k: 6 };
 
 const MATE_SCORE = 10000;
-const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
-const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
 
 const PST_PAWN = [
    0,  0,  0,  0,  0,  0,  0,  0,
   50, 50, 50, 50, 50, 50, 50, 50,
   12, 12, 22, 32, 32, 22, 12, 12,
    5,  5, 12, 27, 27, 12,  5,  5,
-   0,  0,  6, 25, 25,  6,  0,  0,
-   5, -4, -6,  4,  4, -6, -4,  5,
+   0,  0,  6, 26, 26,  6,  0,  0,
+   5, -4, -6,  5,  5, -6, -4,  5,
    5, 10, 10,-22,-22, 10, 10,  5,
    0,  0,  0,  0,  0,  0,  0,  0,
 ];
@@ -123,14 +122,14 @@ const DIAG_DIRS: [number, number][] = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
 const ORTHO_DIRS: [number, number][] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 
 /**
- * Curated opening book (normalized board+turn+castling FEN -> strong varied UCI moves).
- * Used by Club & Master bots so openings are solid, principled, and non-repetitive.
+ * Curated practical human opening book (board+turn+castling FEN -> sound varied UCI moves).
+ * Prevents bots from making weird impulsive captures on moves 1–5 and gives natural human lines.
  */
 const OPENING_BOOK: Record<string, string[]> = {
   // Start position
   'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq': ['e2e4', 'd2d4', 'g1f3', 'c2c4'],
   // After 1.e4
-  'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq': ['c7c5', 'e7e5', 'e7e6', 'c7c6'],
+  'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq': ['e7e5', 'c7c5', 'e7e6', 'c7c6'],
   // After 1.d4
   'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq': ['d7d5', 'g8f6', 'e7e6'],
   // After 1.Nf3
@@ -142,31 +141,63 @@ const OPENING_BOOK: Record<string, string[]> = {
   // 1.e4 e5 2.Nf3
   'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq': ['b8c6', 'g8f6'],
   // 1.e4 e5 2.Nf3 Nc6
-  'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq': ['f1b5', 'f1c4', 'd2d4'],
+  'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq': ['f1c4', 'f1b5', 'd2d4', 'b1c3'],
   // 1.e4 e5 2.Nf3 Nc6 3.Bc4 (Italian)
   'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq': ['f8c5', 'g8f6'],
+  // 1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5
+  'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq': ['c2c3', 'd2d3', 'e1g1', 'b1c3'],
+  // 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 (Two Knights)
+  'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq': ['d2d3', 'e1g1', 'b1c3'],
   // 1.e4 e5 2.Nf3 Nc6 3.Bb5 (Ruy Lopez)
   'r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq': ['a7a6', 'g8f6'],
+  // 1.e4 e5 2.Nf3 Nc6 3.Bb5 a6
+  'r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq': ['b5a4'],
+  // 1.e4 e5 2.Nf3 Nc6 3.Nc3 (Three/Four Knights)
+  'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/2N2N2/PPPP1PPP/R1BQKB1R b KQkq': ['g8f6', 'f8c5'],
+  // 1.e4 e5 2.Bc4
+  'rnbqkbnr/pppp1ppp/8/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR b KQkq': ['g8f6', 'f8c5', 'b8c6'],
+  // 1.e4 e5 2.Nc3
+  'rnbqkbnr/pppp1ppp/8/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq': ['g8f6', 'b8c6'],
   // 1.e4 c5 (Sicilian)
   'rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq': ['g1f3', 'b1c3', 'c2c3'],
   // 1.e4 c5 2.Nf3
   'rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq': ['d7d6', 'b8c6', 'e7e6'],
+  // 1.e4 c5 2.Nf3 d6
+  'rnbqkbnr/pp2pppp/3p4/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq': ['d2d4', 'f1b5'],
+  // 1.e4 c5 2.Nf3 Nc6
+  'r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq': ['d2d4', 'f1b5', 'b1c3'],
   // 1.e4 e6 (French)
-  'rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq': ['d2d4', 'g1f3'],
+  'rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq': ['d2d4', 'g1f3', 'b1c3'],
   // 1.e4 e6 2.d4
   'rnbqkbnr/pppp1ppp/4p3/8/3PP3/8/PPP2PPP/RNBQKBNR b KQkq': ['d7d5'],
+  // 1.e4 e6 2.d4 d5
+  'rnbqkbnr/ppp2ppp/4p3/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq': ['b1c3', 'b1d2', 'e4e5'],
   // 1.e4 c6 (Caro-Kann)
-  'rnbqkbnr/pp1ppppp/2p5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq': ['d2d4', 'b1c3'],
+  'rnbqkbnr/pp1ppppp/2p5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq': ['d2d4', 'b1c3', 'g1f3'],
   // 1.e4 c6 2.d4
   'rnbqkbnr/pp1ppppp/2p5/8/3PP3/8/PPP2PPP/RNBQKBNR b KQkq': ['d7d5'],
+  // 1.e4 c6 2.d4 d5
+  'rnbqkbnr/pp2pppp/2p5/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq': ['b1c3', 'e4e5', 'b1d2'],
+  // 1.e4 d5 (Scandinavian)
+  'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq': ['e4d5'],
   // 1.d4 d5
   'rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq': ['c2c4', 'g1f3', 'c1f4'],
   // 1.d4 d5 2.c4 (Queen's Gambit)
   'rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq': ['e7e6', 'c7c6'],
+  // 1.d4 d5 2.c4 e6
+  'rnbqkbnr/ppp2ppp/4p3/3p4/2PP4/8/PP2PPPP/RNBQKBNR w KQkq': ['b1c3', 'g1f3'],
+  // 1.d4 d5 2.c4 c6 (Slav)
+  'rnbqkbnr/pp2pppp/2p5/3p4/2PP4/8/PP2PPPP/RNBQKBNR w KQkq': ['g1f3', 'b1c3'],
+  // 1.d4 d5 2.Bf4 (London)
+  'rnbqkbnr/ppp1pppp/8/3p4/3P1B2/8/PPP1PPPP/RN1QKBNR b KQkq': ['g8f6', 'c7c5', 'e7e6'],
   // 1.d4 Nf6
   'rnbqkb1r/pppppppp/5n2/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq': ['c2c4', 'g1f3', 'c1f4'],
   // 1.d4 Nf6 2.c4
   'rnbqkb1r/pppppppp/5n2/8/2PP4/8/PP2PPPP/RNBQKBNR b KQkq': ['e7e6', 'g7g6'],
+  // 1.d4 Nf6 2.c4 e6
+  'rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq': ['b1c3', 'g1f3'],
+  // 1.d4 Nf6 2.c4 g6 (King's Indian)
+  'rnbqkb1r/pppppp1p/5np1/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq': ['b1c3', 'g1f3'],
 };
 
 // ============================================================================
@@ -257,7 +288,6 @@ function isMovePinned(
   const kc = kingIdx & 7;
   const fr = fromIdx >> 3;
   const fc = fromIdx & 7;
-  // Quick geometry check: only pieces aligned orthogonally or diagonally with own king can be pinned!
   const dr = fr - kr;
   const dc = fc - kc;
   if (dr !== 0 && dc !== 0 && Math.abs(dr) !== Math.abs(dc)) return false;
@@ -360,7 +390,7 @@ function findLeastValuableAttacker(
   // 5. Queens (code 5)
   if (queenIdx !== -1) return queenIdx;
 
-  // 6. King (code 6) — legal only if square is not defended by opponent (SEE loop handles illegal king capture cleanly)
+  // 6. King (code 6)
   if (kingIdx >= 0) {
     const kr = kingIdx >> 3;
     const kc = kingIdx & 7;
@@ -376,11 +406,6 @@ function findLeastValuableAttacker(
  * Exact Multi-Attacker Static Exchange Evaluation (SEE) for a capture `fromIdx -> toIdx`!
  * Simulates the FULL sequence of recaptures (cheapest attacker first, uncovering X-ray
  * batteries behind sliders, and ignoring pinned defenders!).
- *
- * Example: White Knight (320) on e5 defended by Pawn (100) on d4.
- *   - 1 attacker Rook (500) on e8 -> Rxe5 dxe5 => SEE = -180 (avoids blunder!).
- *   - 2 attackers Knight (320) + Rook (500) -> Nxe5 dxe5 Rxe5 => SEE = +100 (breaks through!).
- *   - Pinned pawn d4 -> pinned defender excluded => SEE = +320 (wins free knight!).
  */
 function seeCaptureOnFlat(
   state: FlatState,
@@ -393,7 +418,6 @@ function seeCaptureOnFlat(
   const sideSign = cells[fromIdx] > 0 ? 1 : -1;
   const victimCode = Math.abs(cells[toIdx]);
 
-  // En-passant capture fallback (pawn moving diagonally onto empty square captures pawn)
   let initialGain = victimCode > 0 ? FLAT_VALUES[victimCode] : (attackerValCode === 1 && (fromIdx & 7) !== (toIdx & 7) ? 100 : 0);
   const placedCode = promoCode > 0 ? promoCode : attackerValCode;
   if (promoCode > 0) initialGain += FLAT_VALUES[promoCode] - 100;
@@ -407,7 +431,6 @@ function seeCaptureOnFlat(
   if (fromIdx === wKing) wKing = toIdx;
   if (fromIdx === bKing) bKing = toIdx;
 
-  // Execute initial capture on scratch board (automatically uncovers X-ray sliders behind `fromIdx`!)
   cells[fromIdx] = 0;
   cells[toIdx] = sideSign * placedCode;
 
@@ -423,7 +446,6 @@ function seeCaptureOnFlat(
     depth++;
     gains[depth] = pieceOnTargetVal - gains[depth - 1];
 
-    // Stand-pat cutoff if even capturing without recapture cannot improve score
     if (Math.max(-gains[depth - 1], gains[depth]) < 0) break;
 
     if (nextSq === wKing) wKing = toIdx;
@@ -434,7 +456,6 @@ function seeCaptureOnFlat(
     turnSign = -turnSign;
   }
 
-  // Minimax backward propagation: either side may stop capturing if continuing loses material
   while (depth > 0) {
     gains[depth - 1] = -Math.max(-gains[depth - 1], gains[depth]);
     depth--;
@@ -453,7 +474,7 @@ function seeSquareOnFlat(state: FlatState, targetIdx: number, attackerSign: numb
   return Math.max(0, seeCaptureOnFlat(state, firstAtk, targetIdx, 0));
 }
 
-/** Count all direct non-pinned attackers of `sideSign` on `targetIdx`, returning up to 2 indices */
+/** Count all direct non-pinned attackers of `sideSign` on `targetIdx`, returning sole attacker index if count===1 */
 function countAttackers(
   cells: Int8Array,
   targetIdx: number,
@@ -472,7 +493,6 @@ function countAttackers(
     }
   };
 
-  // Pawns
   const pawnRow = sideSign === 1 ? tr + 1 : tr - 1;
   if (pawnRow >= 0 && pawnRow < 8) {
     if (tc - 1 >= 0) {
@@ -484,7 +504,6 @@ function countAttackers(
       if (cells[idx] === sideSign) add(idx);
     }
   }
-  // Knights
   const nCode = sideSign * 2;
   for (let i = 0; i < 8; i++) {
     const nr = tr + KNIGHT_JUMPS[i][0];
@@ -494,7 +513,6 @@ function countAttackers(
       if (cells[idx] === nCode) add(idx);
     }
   }
-  // Diagonal sliders
   const bCode = sideSign * 3;
   const qCode = sideSign * 5;
   for (let i = 0; i < 4; i++) {
@@ -511,7 +529,6 @@ function countAttackers(
       nc += DIAG_DIRS[i][1];
     }
   }
-  // Orthogonal sliders
   const rCode = sideSign * 4;
   for (let i = 0; i < 4; i++) {
     let nr = tr + ORTHO_DIRS[i][0];
@@ -527,7 +544,6 @@ function countAttackers(
       nc += ORTHO_DIRS[i][1];
     }
   }
-  // King
   if (kingIdx >= 0) {
     const kr = kingIdx >> 3;
     const kc = kingIdx & 7;
@@ -546,11 +562,7 @@ function sqToFlatIdx(sq: string): number {
   return (r << 3) | c;
 }
 
-/**
- * Count unobstructed open squares for sliding pieces / knights, strictly
- * ignoring blocked squares behind friendly pieces so closed/trapped pieces
- * do NOT get unearned activity bonuses.
- */
+/** Open mobility bonus ignoring blocked squares */
 function openMobilityBonus(
   board: ReturnType<Chess['board']>,
   r: number,
@@ -589,21 +601,18 @@ function openMobilityBonus(
       nc += dc;
     }
   }
-  const weight = type === 'q' ? 1.5 : type === 'r' ? 2.5 : 3.5;
+  const weight = type === 'q' ? 1.4 : type === 'r' ? 2.4 : 3.4;
   return open === 0 ? -14 : Math.round(open * weight);
 }
 
 /**
- * Tactical Pressure, Multi-Attacker Breakthroughs, Pinned-Defender & Undermining Evaluation!
+ * Calibrated Tactical Pressure & Removing-the-Defender Evaluation.
  *
- * Explicitly rewards:
- *  1. Winning multi-piece SEE captures (e.g. 2 attackers breaking through a pawn-defended knight!)
- *  2. Forking / attacking ≥2 targets simultaneously
- *  3. Attacking / undermining the SOLE defender of an enemy Knight/Bishop/Rook/Queen
- *     (e.g., attacking the pawn that defends a knight -> removes the defender!)
- *  4. Piling up multiple attackers onto a defended enemy piece to prepare a breakthrough!
+ * IMPORTANT: When `inQuiesce === true`, we NEVER double-count `seeGain` for the side to move
+ * (because quiescence search ITSELF plays out captures!). That prevents stand-pat inflation
+ * and stops bots from making impulsive greedy captures without verifying opponent's reply!
  */
-function tacticalPressureBonus(state: FlatState, turn: 'w' | 'b'): number {
+function tacticalPressureBonus(state: FlatState, turn: 'w' | 'b', inQuiesce: boolean): number {
   const { cells, wKing, bKing } = state;
   const whiteSeeGains: number[] = [];
   const blackSeeGains: number[] = [];
@@ -613,44 +622,42 @@ function tacticalPressureBonus(state: FlatState, turn: 'w' | 'b'): number {
     const v = cells[idx];
     if (v === 0) continue;
     const absCode = Math.abs(v);
-    if (absCode === 6) continue; // skip kings
+    if (absCode === 6) continue;
 
     const ownerSign = v > 0 ? 1 : -1;
     const oppSign = -ownerSign;
     const oppKing = oppSign === 1 ? wKing : bKing;
     const ownKing = ownerSign === 1 ? wKing : bKing;
 
-    // 1. Check exact multi-attacker SEE (respecting pinned defenders & X-ray batteries!)
-    const seeGain = seeSquareOnFlat(state, idx, oppSign);
-    if (seeGain > 0) {
-      if (oppSign === 1) whiteSeeGains.push(seeGain);
-      else blackSeeGains.push(seeGain);
-      continue;
+    if (!inQuiesce) {
+      const seeGain = seeSquareOnFlat(state, idx, oppSign);
+      if (seeGain > 0) {
+        if (oppSign === 1) whiteSeeGains.push(seeGain);
+        else blackSeeGains.push(seeGain);
+        continue;
+      }
     }
 
-    // 2. For defended minor/major pieces (N, B, R, Q), check tactical pressure & undermining!
+    // For defended minor/major pieces (N, B, R, Q), reward piling up attackers & targeting sole defender!
     if (absCode >= 2) {
       const atks = countAttackers(cells, idx, oppSign, oppKing);
       if (atks.count > 0) {
         const defs = countAttackers(cells, idx, ownerSign, ownKing);
         const pieceVal = FLAT_VALUES[absCode];
 
-        // Piling up attackers (e.g., 2 pieces pressuring a 1-defender or 2-defender square)
         if (atks.count >= defs.count && defs.count > 0) {
-          const bonus = Math.min(28, Math.round(pieceVal * 0.045 * atks.count));
+          const bonus = Math.min(22, Math.round(pieceVal * 0.035 * atks.count));
           pressureScore += oppSign * bonus;
         }
 
-        // Undermining / Removing the Defender:
-        // If this piece has ONLY ONE defender (e.g., a pawn defending a knight!),
-        // and the opponent is attacking that defender square too -> huge tactical target!
+        // Undermining / Removing the Sole Defender (e.g. attacking the pawn defending a knight!)
         if (defs.count === 1 && defs.soleIdx >= 0) {
           const defAtks = countAttackers(cells, defs.soleIdx, oppSign, oppKing);
           if (defAtks.count > 0) {
             const defSee = seeSquareOnFlat(state, defs.soleIdx, oppSign);
             const undermineBonus = defSee >= 0
-              ? Math.min(75, Math.round(pieceVal * 0.14))
-              : Math.min(35, Math.round(pieceVal * 0.07));
+              ? Math.min(55, Math.round(pieceVal * 0.11))
+              : Math.min(24, Math.round(pieceVal * 0.05));
             pressureScore += oppSign * undermineBonus;
           }
         }
@@ -658,15 +665,20 @@ function tacticalPressureBonus(state: FlatState, turn: 'w' | 'b'): number {
     }
   }
 
+  // Clamp non-quiesce structural pressure cleanly
+  pressureScore = Math.max(-75, Math.min(75, pressureScore));
+
+  if (inQuiesce) return pressureScore;
+
+  // Mild, calibrated static threat valuation ONLY for pure static eval (never in quiesce standPat)
   const scoreGains = (gains: number[], hasTempo: boolean): number => {
     if (gains.length === 0) return 0;
     gains.sort((a, b) => b - a);
     if (hasTempo) {
-      return Math.round(gains[0] * 0.68 + (gains[1] ? gains[1] * 0.2 : 0));
+      return Math.min(220, Math.round(gains[0] * 0.35 + (gains[1] ? gains[1] * 0.12 : 0)));
     }
-    // Opponent can save at most 1 threatened piece; 2nd-largest target in a fork still falls!
-    const forkGuaranteed = gains.length >= 2 ? gains[1] * 0.58 : 0;
-    const pressure = gains[0] * 0.18;
+    const forkGuaranteed = gains.length >= 2 ? Math.min(180, gains[1] * 0.38) : 0;
+    const pressure = Math.min(50, gains[0] * 0.1);
     return Math.round(forkGuaranteed + pressure);
   };
 
@@ -677,7 +689,13 @@ function tacticalPressureBonus(state: FlatState, turn: 'w' | 'b'): number {
   );
 }
 
-/** Passed pawns, pawn structure, open files, 7th-rank rooks, king shield & endgame mop-up */
+/**
+ * Practical Human Chess Principles:
+ *  - Opening minor-piece development (getting knights & bishops off back rank!)
+ *  - Discouraging premature Queen sorties while minor pieces are still undeveloped
+ *  - King safety & castling rewards vs king stranded in the center
+ *  - Passed pawns, doubled/isolated pawn structure, open/semi-open rooks & 7th rank, endgame mop-up
+ */
 function positionalBonus(
   board: ReturnType<Chess['board']>,
   state: FlatState,
@@ -686,8 +704,8 @@ function positionalBonus(
 ): number {
   const wPawnsOnFile = new Int8Array(8);
   const bPawnsOnFile = new Int8Array(8);
-  const wMostAdvPawn = new Int8Array(8).fill(8); // smaller r = closer to rank 8
-  const bMostAdvPawn = new Int8Array(8).fill(-1); // larger r = closer to rank 1
+  const wMostAdvPawn = new Int8Array(8).fill(8);
+  const bMostAdvPawn = new Int8Array(8).fill(-1);
 
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
@@ -704,21 +722,18 @@ function positionalBonus(
   }
 
   let score = 0;
-  const passedBonusByRank = [0, 115, 72, 42, 22, 12, 6, 0]; // index = distance to promotion (r for white, 7-r for black)
+  const passedBonusByRank = [0, 115, 72, 42, 22, 12, 6, 0];
 
   for (let c = 0; c < 8; c++) {
-    // Doubled pawns penalty
     if (wPawnsOnFile[c] > 1) score -= (wPawnsOnFile[c] - 1) * 14;
     if (bPawnsOnFile[c] > 1) score += (bPawnsOnFile[c] - 1) * 14;
 
-    // Isolated pawns penalty
     const wHasNeighbor = (c > 0 && wPawnsOnFile[c - 1] > 0) || (c < 7 && wPawnsOnFile[c + 1] > 0);
     if (wPawnsOnFile[c] > 0 && !wHasNeighbor) score -= 12;
     const bHasNeighbor = (c > 0 && bPawnsOnFile[c - 1] > 0) || (c < 7 && bPawnsOnFile[c + 1] > 0);
     if (bPawnsOnFile[c] > 0 && !bHasNeighbor) score += 12;
   }
 
-  // Passed pawns + Rooks on open/semi-open files & 7th rank
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const p = board[r][c];
@@ -728,7 +743,6 @@ function positionalBonus(
           let blocked = false;
           for (let fc = Math.max(0, c - 1); fc <= Math.min(7, c + 1); fc++) {
             if (bPawnsOnFile[fc] > 0 && bMostAdvPawn[fc] >= 0) {
-              // Check if any black pawn is ahead of r (smaller row index)
               for (let rr = r - 1; rr >= 1; rr--) {
                 const bp = board[rr][fc];
                 if (bp && bp.color === 'b' && bp.type === 'p') { blocked = true; break; }
@@ -753,21 +767,43 @@ function positionalBonus(
       } else if (p.type === 'r') {
         if (p.color === 'w') {
           if (wPawnsOnFile[c] === 0) score += bPawnsOnFile[c] === 0 ? 22 : 12;
-          if (r === 1) score += 26; // 7th rank
+          if (r === 1) score += 26;
         } else {
           if (bPawnsOnFile[c] === 0) score -= wPawnsOnFile[c] === 0 ? 22 : 12;
-          if (r === 6) score -= 26; // 2nd rank
+          if (r === 6) score -= 26;
         }
       }
     }
   }
 
-  // Middlegame King pawn shield
+  // Opening / Middlegame Practical Development & King Safety
   if (!isEndgame) {
+    // Count undeveloped minor pieces still sitting on starting squares
+    let wUndeveloped = 0;
+    if (state.cells[(7 << 3) | 1] === 2) wUndeveloped++; // Nb1
+    if (state.cells[(7 << 3) | 6] === 2) wUndeveloped++; // Ng1
+    if (state.cells[(7 << 3) | 2] === 3) wUndeveloped++; // Bc1
+    if (state.cells[(7 << 3) | 5] === 3) wUndeveloped++; // Bf1
+
+    let bUndeveloped = 0;
+    if (state.cells[(0 << 3) | 1] === -2) bUndeveloped++; // Nb8
+    if (state.cells[(0 << 3) | 6] === -2) bUndeveloped++; // Ng8
+    if (state.cells[(0 << 3) | 2] === -3) bUndeveloped++; // Bc8
+    if (state.cells[(0 << 3) | 5] === -3) bUndeveloped++; // Bf8
+
+    score -= wUndeveloped * 14;
+    score += bUndeveloped * 14;
+
+    // Discourage premature Queen sorties while minor pieces are still sleeping!
+    if (wUndeveloped >= 3 && state.cells[(7 << 3) | 3] !== 5) score -= 26;
+    if (bUndeveloped >= 3 && state.cells[(0 << 3) | 3] !== -5) score += 26;
+
+    // Reward castled king & pawn shield
     if (state.wKing >= 0) {
       const kr = state.wKing >> 3;
       const kc = state.wKing & 7;
-      if (kr === 7 && (kc <= 2 || kc >= 5)) {
+      if (kr === 7 && (kc <= 2 || kc >= 6)) {
+        score += 22;
         for (let dc = -1; dc <= 1; dc++) {
           const fc = kc + dc;
           if (fc >= 0 && fc < 8) {
@@ -780,7 +816,8 @@ function positionalBonus(
     if (state.bKing >= 0) {
       const kr = state.bKing >> 3;
       const kc = state.bKing & 7;
-      if (kr === 0 && (kc <= 2 || kc >= 5)) {
+      if (kr === 0 && (kc <= 2 || kc >= 6)) {
+        score -= 22;
         for (let dc = -1; dc <= 1; dc++) {
           const fc = kc + dc;
           if (fc >= 0 && fc < 8) {
@@ -791,7 +828,7 @@ function positionalBonus(
       }
     }
   } else if (Math.abs(materialDiffWhite) >= 280 && state.wKing >= 0 && state.bKing >= 0) {
-    // Endgame mop-up: push losing king to corner/edge and bring winning king close!
+    // Endgame mop-up: drive losing king to corner & bring winning king close
     const wr = state.wKing >> 3, wc = state.wKing & 7;
     const br = state.bKing >> 3, bc = state.bKing & 7;
     const dist = Math.abs(wr - br) + Math.abs(wc - bc);
@@ -808,7 +845,7 @@ function positionalBonus(
 }
 
 /** Fast comprehensive static evaluation (White's perspective, centipawns). */
-function evaluateBoardStatic(game: Chess, flat?: FlatState): number {
+function evaluateBoardStatic(game: Chess, flat?: FlatState, inQuiesce = false): number {
   const board = game.board();
   const state = flat || toFlatBoard(board);
   let score = 0;
@@ -851,11 +888,11 @@ function evaluateBoardStatic(game: Chess, flat?: FlatState): number {
     }
   }
 
-  if (wBishops >= 2) score += 30;
-  if (bBishops >= 2) score -= 30;
+  if (wBishops >= 2) score += 32;
+  if (bBishops >= 2) score -= 32;
 
   score += positionalBonus(board, state, isEndgame, materialDiff);
-  score += tacticalPressureBonus(state, game.turn());
+  score += tacticalPressureBonus(state, game.turn(), inQuiesce);
 
   score += game.turn() === 'w' ? 8 : -8;
   return score;
@@ -868,7 +905,7 @@ export function evaluatePosition(fenOrGame: string | Chess): number {
     return game.turn() === 'w' ? -MATE_SCORE : MATE_SCORE;
   }
   if (game.isDraw()) return 0;
-  return evaluateBoardStatic(game);
+  return evaluateBoardStatic(game, undefined, false);
 }
 
 /** Compute material balance on the board from a given color's perspective. */
@@ -915,12 +952,36 @@ export function isPieceEnPrise(game: Chess, sq: Square): { attacked: boolean; ch
   };
 }
 
-/** Exported exact SEE for a specific capture move (used in tests & tactical analysis). */
+/** Exported exact SEE for a specific capture move (used in move grading & tactical tests). */
 export function evaluateCaptureSee(fen: string, from: string, to: string, promotion?: string): number {
   const game = new Chess(fen);
   const state = toFlatBoard(game.board());
   const promoCode = promotion ? (TYPE_TO_CODE[promotion] || 0) : 0;
   return seeCaptureOnFlat(state, sqToFlatIdx(from), sqToFlatIdx(to), promoCode);
+}
+
+/**
+ * After a move lands on `destSq`, check how much material the opponent can immediately win
+ * by capturing on `destSq` using exact multi-attacker SEE!
+ * Returns 0 if safe, or >0 centipawns if the moved piece is hanging / losing an exchange.
+ */
+export function evaluateDestinationHangingLoss(gameAfter: Chess, destSq: string): number {
+  const piece = gameAfter.get(destSq as Square);
+  if (!piece) return 0;
+  const state = toFlatBoard(gameAfter.board());
+  const oppSign = piece.color === 'w' ? -1 : 1;
+  return seeSquareOnFlat(state, sqToFlatIdx(destSq), oppSign);
+}
+
+/** Check if the side to move has an immediate checkmate in 1 (returns UCI move or null). */
+export function findMateInOne(fen: string): string | null {
+  const game = new Chess(fen);
+  const legal = game.moves({ verbose: true });
+  for (let i = 0; i < legal.length; i++) {
+    const mv = legal[i];
+    if (mv.san.endsWith('#')) return uciOf(mv);
+  }
+  return null;
 }
 
 // ============================================================================
@@ -963,7 +1024,6 @@ function createSearchContext(maxNodes: number, timeMs: number, maxQuiesceDepth =
 }
 
 function ttKeyOf(fen: string): string {
-  // Position key: piece placement + turn + castling + en-passant (first 4 FEN fields)
   let spaces = 0;
   for (let i = 0; i < fen.length; i++) {
     if (fen.charCodeAt(i) === 32) {
@@ -978,7 +1038,15 @@ function uciOf(m: Move): string {
   return m.from + m.to + (m.promotion || '');
 }
 
-/** Order moves using PV/TT best move -> Winning SEE Captures -> Promotions -> Killers -> History -> Checks */
+/**
+ * Balanced move ordering:
+ *   1. PV / TT best move
+ *   2. STRICTLY WINNING SEE captures (`see > 30`) & Promotions
+ *   3. Killer moves & Castling & Quiet checks
+ *   4. Equal trades (`-25 <= see <= 30`) — deliberately placed alongside practical quiet moves
+ *      so bots NEVER compulsively trade pieces when developing/strategic moves are stronger!
+ *   5. Losing captures (`see < -25`) searched LAST
+ */
 function orderMovesAdvanced(
   moves: Move[],
   state: FlatState,
@@ -1005,26 +1073,33 @@ function orderMovesAdvanced(
         sqToFlatIdx(m.to),
         m.promotion ? (TYPE_TO_CODE[m.promotion] || 0) : 0,
       );
-      if (see >= 0) {
-        s = 200_000 + see * 10 + (m.captured ? PIECE_VALUES[m.captured] : 0);
+      if (m.promotion) {
+        s = 300_000 + PIECE_VALUES[m.promotion] * 5 + see;
+      } else if (see > 30) {
+        s = 240_000 + see * 10 + (m.captured ? PIECE_VALUES[m.captured] : 0);
+      } else if (see >= -25) {
+        // Equal trade: do NOT blindly prioritize over killers / castling / strong development!
+        s = 60_000 + see * 10 + (m.captured ? Math.round(PIECE_VALUES[m.captured] * 0.2) : 0);
       } else {
-        // Losing captures searched AFTER killers & good quiet moves!
+        // Losing capture: searched LAST
         s = -50_000 + see;
       }
-      if (m.promotion) s += PIECE_VALUES[m.promotion] * 5;
     } else {
-      if (uci === killer0) s = 90_000;
-      else if (uci === killer1) s = 80_000;
+      if (uci === killer0) s = 95_000;
+      else if (uci === killer1) s = 85_000;
       else {
         s = ctx.history.get(uci) || 0;
-        if (m.san.includes('+')) s += 1500;
-        if (m.flags.includes('k') || m.flags.includes('q')) s += 900;
+        if (m.flags.includes('k') || m.flags.includes('q')) s += 70_000;
+        if (m.san.includes('+')) s += 3000;
+        // Encourage minor piece development in ordering
+        if ((m.piece === 'n' || m.piece === 'b') && (m.from[1] === '1' || m.from[1] === '8')) {
+          s += 1200;
+        }
       }
     }
     scores[i] = s;
   }
 
-  // Sort indices descending (fast for <= 60 legal moves)
   const indices = moves.map((_, i) => i);
   indices.sort((a, b) => scores[b] - scores[a]);
   return indices.map(i => moves[i]);
@@ -1041,9 +1116,8 @@ function shouldAbort(ctx: SearchContext): boolean {
 
 /**
  * 6-ply SEE Quiescence Search:
- * Follows all profitable/equal tactical captures & promotions, pruning strictly losing
- * captures via exact multi-attacker SEE so deep capture chains (like breaking through
- * a pawn-defended knight with 2 attackers) resolve cleanly and rapidly!
+ * Uses `inQuiesce = true` so `standPat` NEVER double-counts captures that quiescence
+ * itself searches — guarantees bots ALWAYS see recaptures & counter-captures cleanly!
  */
 function quiesce(
   game: Chess,
@@ -1053,14 +1127,12 @@ function quiesce(
   ctx: SearchContext,
 ): number {
   ctx.nodes++;
-  if (shouldAbort(ctx)) {
-    const sign = game.turn() === 'w' ? 1 : -1;
-    return sign * evaluateBoardStatic(game);
-  }
-
   const sign = game.turn() === 'w' ? 1 : -1;
   const state = toFlatBoard(game.board());
-  const standPat = sign * evaluateBoardStatic(game, state);
+  const standPat = sign * evaluateBoardStatic(game, state, true);
+
+  if (shouldAbort(ctx)) return standPat;
+
   if (standPat >= beta) return beta;
   if (standPat > alpha) alpha = standPat;
   if (qDepth <= 0) return alpha;
@@ -1080,12 +1152,12 @@ function quiesce(
     const gain = (mv.captured ? PIECE_VALUES[mv.captured] : 0) + (mv.promotion ? 800 : 0);
 
     // Delta pruning
-    if (!mv.promotion && standPat + gain + 180 < alpha) continue;
+    if (!mv.promotion && standPat + gain + 200 < alpha) continue;
 
-    // SEE pruning: skip strictly losing captures in quiescence (keeps search super deep & fast!)
-    if (!mv.promotion) {
+    // SEE pruning: skip strictly losing captures in quiescence (unless check/promotion)
+    if (!mv.promotion && !mv.san.includes('+')) {
       const see = seeCaptureOnFlat(state, sqToFlatIdx(mv.from), sqToFlatIdx(mv.to), promoCode);
-      if (see < -40) continue;
+      if (see < -50) continue;
     }
 
     game.move(mv);
@@ -1135,7 +1207,6 @@ function negamax(
   }
 
   const inCheck = game.inCheck();
-  // Check extension: never stop searching while king is in check (catches forced mates & checks!)
   let effDepth = depth;
   if (inCheck && extensions < 2) {
     effDepth++;
@@ -1165,7 +1236,7 @@ function negamax(
     let score: number;
 
     // Late Move Reductions (LMR) for quiet late moves at depth >= 3
-    if (i >= 4 && effDepth >= 3 && isQuiet && !inCheck) {
+    if (i >= 5 && effDepth >= 3 && isQuiet && !inCheck) {
       const reduced = -negamax(game, effDepth - 2, -alpha - 1, -alpha, ply + 1, extensions, ctx);
       if (reduced > alpha && !ctx.aborted) {
         score = -negamax(game, effDepth - 1, -beta, -alpha, ply + 1, extensions, ctx);
@@ -1177,7 +1248,7 @@ function negamax(
     }
 
     game.undo();
-    if (ctx.aborted) return bestScore > -Infinity ? bestScore : 0;
+    if (ctx.aborted) return 0;
 
     if (score > bestScore) {
       bestScore = score;
@@ -1186,7 +1257,6 @@ function negamax(
     if (score > alpha) {
       alpha = score;
       if (alpha >= beta) {
-        // Record killer move & history bonus on beta cutoff for quiet moves!
         if (isQuiet && ply < 32) {
           if (ctx.killers[ply][0] !== bestUci) {
             ctx.killers[ply][1] = ctx.killers[ply][0];
@@ -1199,7 +1269,6 @@ function negamax(
     }
   }
 
-  // Save in Transposition Table
   if (!ctx.aborted) {
     if (ctx.tt.size > 60_000) ctx.tt.clear();
     const flag = bestScore <= origAlpha ? TT_UPPER : bestScore >= beta ? TT_LOWER : TT_EXACT;
@@ -1233,8 +1302,9 @@ function scoreToMate(whiteScore: number): number | null {
 }
 
 /**
- * Fast position & played-move evaluator (used for live eval bar, badges, and History).
- * Strictly legal moves + exact SEE & tactical pressure evaluation (< 70ms).
+ * Fair, non-truncating position & played-move evaluator (used for live eval bar, move badges & History).
+ * Evaluates ALL legal moves consistently with the SAME depth + 5-ply SEE quiescence + shared TT,
+ * and NEVER substitutes an aborted `0` score — preventing false blunders & missed blunders!
  */
 export function evaluatePositionWithBestMove(
   fen: string,
@@ -1260,7 +1330,9 @@ export function evaluatePositionWithBestMove(
   const sign = turn === 'w' ? 1 : -1;
   const effectiveDepth = rawLegal.length <= 6 ? Math.min(depth + 1, 3) : depth;
   const state = toFlatBoard(game.board());
-  const ctx = createSearchContext(1000, 68, 3);
+
+  // Generous budget so ALL ~35 legal moves complete fairly at full depth + 5-ply SEE quiescence!
+  const ctx = createSearchContext(18_000, 190, 5);
   const legalMoves = orderMovesAdvanced(rawLegal, state, '', 0, ctx);
 
   let bestMove = legalMoves[0];
@@ -1268,25 +1340,55 @@ export function evaluatePositionWithBestMove(
   let secondSideScore = -Infinity;
   let playedSideScore: number | null = null;
 
+  const evalSingleMove = (mv: Move, floor: number, searchCtx: SearchContext): number => {
+    game.move(mv);
+    const sc = -negamax(game, effectiveDepth - 1, -Infinity, -floor, 1, 0, searchCtx);
+    const wasAborted = searchCtx.aborted;
+    if (wasAborted) {
+      // Fallback: deterministic 1-ply quiescence so we NEVER get an aborted 0!
+      const fallbackCtx = createSearchContext(2000, 35, 4);
+      const qScore = -quiesce(game, -Infinity, Infinity, 4, fallbackCtx);
+      game.undo();
+      return qScore;
+    }
+    game.undo();
+    return sc;
+  };
+
   for (const mv of legalMoves) {
     const uci = uciOf(mv);
     const isPlayed = Boolean(playedUci && uci === playedUci);
-    if (!isPlayed && ctx.aborted && bestSideScore > -Infinity) continue;
 
-    game.move(mv);
-    const alphaFloor = isPlayed ? -Infinity : (Number.isFinite(secondSideScore) ? secondSideScore : -Infinity);
-    const moveCtx = isPlayed ? createSearchContext(500, 42, 3) : ctx;
-    const sideScore = -negamax(game, effectiveDepth - 1, -Infinity, -alphaFloor, 1, 0, moveCtx);
-    game.undo();
+    if (isPlayed) {
+      // Always evaluate the played move at full exact window with a dedicated clean context
+      const playedCtx = createSearchContext(4000, 80, 5);
+      playedCtx.tt = ctx.tt; // reuse TT safely for speed
+      const sc = evalSingleMove(mv, -Infinity, playedCtx);
+      playedSideScore = sc;
 
-    if (isPlayed) playedSideScore = sideScore;
+      if (sc > bestSideScore) {
+        secondSideScore = bestSideScore;
+        bestSideScore = sc;
+        bestMove = mv;
+      } else if (sc > secondSideScore) {
+        secondSideScore = sc;
+      }
+      continue;
+    }
 
-    if (sideScore > bestSideScore) {
+    if (ctx.aborted && bestSideScore > -Infinity) continue;
+
+    // Tight alpha-beta floor once we have 2 scores so search flies through all remaining moves!
+    const alphaFloor = Number.isFinite(secondSideScore) ? secondSideScore - 1 : -Infinity;
+    const sc = evalSingleMove(mv, alphaFloor, ctx);
+    if (ctx.aborted && bestSideScore > -Infinity) continue;
+
+    if (sc > bestSideScore) {
       secondSideScore = bestSideScore;
-      bestSideScore = sideScore;
+      bestSideScore = sc;
       bestMove = mv;
-    } else if (sideScore > secondSideScore) {
-      secondSideScore = sideScore;
+    } else if (sc > secondSideScore) {
+      secondSideScore = sc;
     }
   }
 
@@ -1314,10 +1416,31 @@ export interface BotMoveChoice {
 }
 
 /**
- * Pick a strictly legal bot move using Iterative Deepening + TT + SEE + Defender-Removal Tactics!
- *  - novice (~600): depth 2, high noise, frequent mistakes
- *  - amateur (~1100): depth 3, sees basic tactics & captures
- *  - club (~1600): depth 4 + opening book, calculates breakthroughs & removing the defender
+ * Verify a candidate capture move's TRUE consequence after opponent's best reply
+ * (recaptures, forks, skewers, trapped queen, checkmates).
+ * Ensures bots NEVER blindly eat a piece without checking what happens next!
+ */
+function verifyMoveConsequence(game: Chess, mv: Move): number {
+  game.move(mv);
+  const verifyCtx = createSearchContext(4500, 90, 6);
+  // Depth 2 from opponent's turn = opponent's reply + our response + 6-ply SEE quiescence!
+  const score = -negamax(game, 2, -Infinity, Infinity, 1, 0, verifyCtx);
+  const aborted = verifyCtx.aborted;
+  if (aborted) {
+    const qCtx = createSearchContext(1500, 30, 5);
+    const qScore = -quiesce(game, -Infinity, Infinity, 5, qCtx);
+    game.undo();
+    return qScore;
+  }
+  game.undo();
+  return score;
+}
+
+/**
+ * Pick a strictly legal, practical, tactically sound bot move!
+ *  - novice (~600): depth 2, human-like inaccuracies (not kamikaze capture every move)
+ *  - amateur (~1100): depth 3 + opening book, avoids suicidal captures
+ *  - club (~1600): depth 4 + opening book, practical play + multi-attacker breakthroughs
  *  - master (~2100): depth 5 + check extensions + 6-ply SEE quiescence + opening book
  */
 export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): Move | null {
@@ -1328,7 +1451,7 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
 
   const preset = BOT_PRESETS[difficulty] || BOT_PRESETS.club;
 
-  // 1. Opening book lookup for Club & Master bots
+  // 1. Opening book lookup (natural practical openings for Amateur, Club & Master)
   if (preset.useBook) {
     const bookKey = fen.split(' ').slice(0, 3).join(' ');
     const bookMoves = OPENING_BOOK[bookKey];
@@ -1340,20 +1463,32 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
     }
   }
 
-  // 2. Deliberate casual mistakes on lower difficulties (still strictly legal)
-  if (preset.blunderRate > 0 && Math.random() < preset.blunderRate) {
-    return rawLegal[Math.floor(Math.random() * rawLegal.length)];
+  // 2. Always grab an obvious Mate-in-1 for Amateur/Club/Master!
+  if (difficulty !== 'novice') {
+    const m1 = rawLegal.find(m => m.san.endsWith('#'));
+    if (m1) return m1;
   }
 
-  const maxNodes = preset.depth >= 5 ? 90_000 : preset.depth >= 4 ? 35_000 : preset.depth >= 3 ? 12_000 : 3_000;
-  const ctx = createSearchContext(maxNodes, preset.timeBudgetMs, preset.depth >= 4 ? 6 : 4);
   const rootState = toFlatBoard(game.board());
+
+  // 3. Novice-only casual slip: prefer quiet/non-suicidal inaccuracies over kamikaze piece throws!
+  if (difficulty === 'novice' && preset.blunderRate > 0 && Math.random() < preset.blunderRate) {
+    const quietOrSafe = rawLegal.filter(m => {
+      if (!m.captured) return true;
+      return seeCaptureOnFlat(rootState, sqToFlatIdx(m.from), sqToFlatIdx(m.to), 0) >= -80;
+    });
+    const pool = quietOrSafe.length > 0 && Math.random() < 0.78 ? quietOrSafe : rawLegal;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  const maxNodes = preset.depth >= 5 ? 95_000 : preset.depth >= 4 ? 40_000 : preset.depth >= 3 ? 15_000 : 4_000;
+  const ctx = createSearchContext(maxNodes, preset.timeBudgetMs, preset.depth >= 4 ? 6 : 5);
 
   let bestMove = rawLegal[0];
   let bestPvUci = '';
   let lastCompletedScores: { move: Move; score: number }[] = [];
 
-  // 3. Iterative Deepening (depth 1 -> preset.depth) with PV ordering from previous depth!
+  // 4. Iterative Deepening (depth 1 -> preset.depth) with PV ordering
   for (let currentDepth = 1; currentDepth <= preset.depth; currentDepth++) {
     const ordered = orderMovesAdvanced(rawLegal, rootState, bestPvUci, 0, ctx);
     const iterScores: { move: Move; score: number }[] = [];
@@ -1365,7 +1500,6 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
     for (let i = 0; i < ordered.length; i++) {
       const mv = ordered[i];
       game.move(mv);
-      // For Master (zero noise), use tight alpha-beta window for maximum depth!
       const floor = preset.noiseCp > 0 && Number.isFinite(iterBestScore)
         ? iterBestScore - keepMargin
         : alpha;
@@ -1380,7 +1514,6 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
         iterBest = mv;
         if (score > alpha) alpha = score;
       }
-      // Immediate forced mate found — stop searching!
       if (iterBestScore >= MATE_SCORE - 40) break;
     }
 
@@ -1390,7 +1523,6 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
       lastCompletedScores = iterScores;
       if (iterBestScore >= MATE_SCORE - 40) break;
     } else {
-      // Partial deeper iteration: still trust its PV if it proved a strictly better top move on move 0+
       if (iterScores.length > 0 && iterBestScore >= MATE_SCORE - 40) {
         bestMove = iterBest;
       }
@@ -1398,14 +1530,60 @@ export function chooseBotMove(fen: string, difficulty: BotDifficulty = 'club'): 
     }
   }
 
-  // Apply controlled human-like noise ONLY for non-Master levels
-  if (preset.noiseCp > 0 && lastCompletedScores.length > 1) {
-    const noisy = lastCompletedScores.map(item => ({
-      move: item.move,
-      score: item.score + (Math.random() * 2 - 1) * preset.noiseCp,
-    }));
-    noisy.sort((a, b) => b.score - a.score);
-    return noisy[0].move;
+  // 5. Practical move selection + MANDATORY Post-Capture Safety Check!
+  //    Ensures bots NEVER make impulsive captures without verifying what happens right afterward!
+  if (lastCompletedScores.length > 1) {
+    // Sort best to worst
+    const ranked = [...lastCompletedScores].sort((a, b) => b.score - a.score);
+
+    // For Amateur casual imperfection: pick a slightly suboptimal SAFE move (top 2..4 within 95cp), NOT a random blunder!
+    if (difficulty === 'amateur' && preset.blunderRate > 0 && Math.random() < preset.blunderRate) {
+      const safeAlt = ranked.slice(1, 5).filter(item => {
+        if (item.score < ranked[0].score - 130) return false;
+        if (item.move.captured) {
+          const see = seeCaptureOnFlat(rootState, sqToFlatIdx(item.move.from), sqToFlatIdx(item.move.to), 0);
+          return see >= -40;
+        }
+        return true;
+      });
+      if (safeAlt.length > 0) {
+        return safeAlt[Math.floor(Math.random() * safeAlt.length)].move;
+      }
+    }
+
+    // Apply controlled human variety noise for non-Master levels — while PROTECTING against bad captures!
+    if (preset.noiseCp > 0) {
+      const noisy = ranked.map(item => {
+        let adj = item.score + (Math.random() * 2 - 1) * preset.noiseCp;
+        // Mild practical preference: among nearly tied moves, prefer practical developing / quiet / safe moves
+        // over pointless equal trades that don't actually gain anything!
+        if (item.move.captured) {
+          const see = seeCaptureOnFlat(rootState, sqToFlatIdx(item.move.from), sqToFlatIdx(item.move.to), 0);
+          if (see < -30 && difficulty !== 'novice') {
+            adj -= 90; // never let noise randomly push a losing capture to #1!
+          } else if (see >= -15 && see <= 15 && item.score <= ranked[0].score + 12) {
+            adj -= 10; // avoid impulsive meaningless trades when quiet moves are equally strong
+          }
+        }
+        return { move: item.move, score: item.score, adj };
+      });
+      noisy.sort((a, b) => b.adj - a.adj);
+      bestMove = noisy[0].move;
+    }
+
+    // Post-capture consequence double-check on Amateur / Club / Master:
+    // If the chosen move is a capture, verify its real consequence after opponent's best reply!
+    if (difficulty !== 'novice' && bestMove.captured) {
+      const verifiedScore = verifyMoveConsequence(game, bestMove);
+      // Compare with top non-capture (or #2 alternative) if verified capture actually loses material!
+      const alt = ranked.find(r => uciOf(r.move) !== uciOf(bestMove) && (!r.move.captured || r.score >= verifiedScore));
+      if (alt) {
+        const altVerified = verifyMoveConsequence(game, alt.move);
+        if (altVerified > verifiedScore + 75) {
+          bestMove = alt.move;
+        }
+      }
+    }
   }
 
   return bestMove;
@@ -1433,10 +1611,6 @@ function getBotWorker(): Worker | null {
   }
 }
 
-/**
- * Compute bot move asynchronously on a background Web Worker thread so deep Depth 4–5
- * tactical calculation NEVER stutters animations or UI during the bot's 7–12s turn!
- */
 export function chooseBotMoveAsync(
   fen: string,
   difficulty: BotDifficulty = 'club',
