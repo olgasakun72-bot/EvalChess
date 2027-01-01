@@ -83,6 +83,23 @@ export interface Arrow {
   to: string;
   color: string;
   teamId: number;
+  shape?: 'straight' | 'knight';
+}
+
+export interface TacticMove {
+  from: string;
+  to: string;
+  san: string;
+  color: PieceColor;
+}
+
+export interface TeamTacticPreview {
+  playerId: string;
+  playerName: string;
+  color: string;
+  fen: string;
+  moves: TacticMove[];
+  lastMove: { from: string; to: string } | null;
 }
 
 export interface ChatMessage {

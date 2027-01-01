@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Chess } from 'chess.js';
-import ChessBoard from './components/ChessBoard';
+import ChessBoard, { type BoardGameEndFx } from './components/ChessBoard';
 import PlayerCard from './components/PlayerCard';
 import MovesList from './components/MovesList';
 import EvalSection from './components/EvalSection';
@@ -37,7 +37,7 @@ import type { IconName } from './lib/icons';
 import type {
   Player, ServerMove, MoveRecord, ChatMessage, Arrow, EvalState,
   ArchivedGame, GameMode, RoomState, PieceColor, SidePreference,
-  BotDifficulty, ThemeMode,
+  BotDifficulty, ThemeMode, TacticMove, TeamTacticPreview,
 } from './lib/types';
 
 type AppMode = 'play' | 'history' | 'puzzles' | 'trainer';
@@ -312,7 +312,9 @@ function AppInner() {
   const lastArchivedGameRef = useRef<ArchivedGame | null>(null);
   const manualLeaveRef = useRef(false);
   const pendingBotDiffRef = useRef<BotDifficulty | null>(null);
+  const [remoteTactic, setRemoteTactic] = useState<TeamTacticPreview | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gameOverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const moveAnalysisCacheRef = useRef<Map<string, MoveRecord>>(new Map());
   const latestRoomRef = useRef<RoomState | null>(null);
   const latestOfflineRef = useRef<RoomState | null>(null);
@@ -357,9 +359,14 @@ function AppInner() {
         if (isNewRoom) {
           setChatMessages([]);
           setArrows([]);
+          setRemoteTactic(null);
           setLastEloDelta(null);
         }
         if (!msg.result) {
+          if (gameOverTimerRef.current) {
+            clearTimeout(gameOverTimerRef.current);
+            gameOverTimerRef.current = null;
+          }
           setShowGameOverModal(false);
           setConfirmResign(false);
           setIncomingDrawOffer(null);
@@ -408,6 +415,7 @@ function AppInner() {
         });
         setReviewIndex(-1);
         setArrows([]);
+        setRemoteTactic(null);
         setConfirmResign(false);
         setIncomingDrawOffer(null);
         setDrawOfferedByMe(false);
@@ -432,6 +440,7 @@ function AppInner() {
         setIncomingDrawOffer(null);
         setDrawOfferedByMe(false);
         setConfirmResign(false);
+        setRemoteTactic(null);
         setRoom(prev => prev ? { ...prev, result: msg.result, reason: msg.reason, status: 'finished' } : prev);
         break;
       }
@@ -440,13 +449,36 @@ function AppInner() {
         break;
       }
       case 'arrow_drawn': {
-        setArrows(prev => [...prev.filter(a => !(a.from === msg.from && a.to === msg.to)), {
-          from: msg.from, to: msg.to, color: msg.color, teamId: msg.teamId,
-        }]);
+        if (msg.remove) {
+          setArrows(prev => prev.filter(a => !(a.from === msg.from && a.to === msg.to)));
+        } else {
+          setArrows(prev => [...prev.filter(a => !(a.from === msg.from && a.to === msg.to)), {
+            from: msg.from,
+            to: msg.to,
+            color: msg.color,
+            teamId: msg.teamId,
+            shape: msg.shape,
+          }]);
+        }
         break;
       }
       case 'arrows_cleared': {
         setArrows(prev => prev.filter(a => a.teamId !== msg.teamId));
+        break;
+      }
+      case 'team_tactic': {
+        if (!msg.active || !msg.fen || !msg.moves?.length) {
+          setRemoteTactic(prev => (prev && prev.playerId === msg.playerId ? null : prev));
+        } else {
+          setRemoteTactic({
+            playerId: msg.playerId,
+            playerName: msg.playerName,
+            color: msg.color,
+            fen: msg.fen,
+            moves: msg.moves,
+            lastMove: msg.lastMove,
+          });
+        }
         break;
       }
       case 'error': {
@@ -861,7 +893,15 @@ function AppInner() {
       try { localStorage.setItem(ARCHIVES_KEY, JSON.stringify(next)); } catch { /* */ }
       return next;
     });
-    setShowGameOverModal(true);
+    if (gameOverTimerRef.current) clearTimeout(gameOverTimerRef.current);
+    if (prefs.animations) {
+      gameOverTimerRef.current = setTimeout(() => {
+        gameOverTimerRef.current = null;
+        setShowGameOverModal(true);
+      }, 950);
+    } else {
+      setShowGameOverModal(true);
+    }
   }, [effectiveRoom?.result, effectiveRoom?.roomId, effectiveRoom?.moves.length]);
 
   // -------------------------------------------------------------------------
@@ -998,6 +1038,10 @@ function AppInner() {
 
   const handleRematch = useCallback(() => {
     if (!effectiveRoom) return;
+    if (gameOverTimerRef.current) {
+      clearTimeout(gameOverTimerRef.current);
+      gameOverTimerRef.current = null;
+    }
     setShowGameOverModal(false);
     setConfirmResign(false);
     setIncomingDrawOffer(null);
@@ -1005,6 +1049,7 @@ function AppInner() {
     setLastEloDelta(null);
     setReviewIndex(-1);
     setArrows([]);
+    setRemoteTactic(null);
 
     if (room && isWsConnected()) {
       sendWs({ type: 'rematch' });
@@ -1157,16 +1202,57 @@ function AppInner() {
     }]);
   }, [profile, mySide]);
 
-  const handleArrowDraw = useCallback((from: string, to: string) => {
-    if (!mySide) return;
-    const arrow: Arrow = {
-      from, to,
-      color: mySide === 'w' ? '#3B82F6' : '#F97316',
-      teamId: mySide === 'w' ? 0 : 1,
-    };
-    setArrows(prev => [...prev, arrow]);
-    if (isWsConnected()) sendWs({ type: 'draw_arrow', from, to, color: arrow.color });
-  }, [mySide]);
+  const arrowsRef = useRef<Arrow[]>([]);
+  arrowsRef.current = arrows;
+
+  const handleArrowDraw = useCallback((
+    from: string,
+    to: string,
+    color?: string,
+    shape?: 'straight' | 'knight',
+  ) => {
+    const teamId = mySide === 'b' ? 1 : 0;
+    const resolvedColor = color || '#3B82F6';
+    const removed = arrowsRef.current.some(a => a.from === from && a.to === to);
+    setArrows(prev => (
+      removed
+        ? prev.filter(a => !(a.from === from && a.to === to))
+        : [...prev.filter(a => !(a.from === from && a.to === to)), { from, to, color: resolvedColor, teamId, shape }]
+    ));
+    if (isWsConnected() && room) {
+      sendWs({
+        type: 'draw_arrow',
+        from,
+        to,
+        color: resolvedColor,
+        shape,
+        remove: removed,
+      });
+    }
+  }, [mySide, room]);
+
+  const handleClearArrows = useCallback(() => {
+    setArrows([]);
+    if (isWsConnected() && room) {
+      sendWs({ type: 'clear_arrows' });
+    }
+  }, [room]);
+
+  const handleCalcTacticChange = useCallback((tactic: {
+    active: boolean;
+    fen: string | null;
+    moves: TacticMove[];
+    lastMove: { from: string; to: string } | null;
+  }) => {
+    if (!isWsConnected() || !room) return;
+    sendWs({
+      type: 'team_tactic',
+      active: tactic.active,
+      fen: tactic.fen,
+      moves: tactic.moves,
+      lastMove: tactic.lastMove,
+    });
+  }, [room]);
 
   const handleSaveNickname = useCallback((overrideName?: string) => {
     const name = (overrideName ?? nicknameInput).trim();
@@ -1347,6 +1433,23 @@ function AppInner() {
     return (whiteWon && mySide === 'w') || (!whiteWon && mySide === 'b') ? 'win' : 'loss';
   }, [effectiveRoom?.result, mySide]);
 
+  const hasTeammate = Boolean(
+    is2v2 &&
+    mySide &&
+    effectiveRoom &&
+    effectiveRoom.players.some(p => p.side === mySide && p.id !== effectiveRoom.myPlayerId),
+  );
+
+  const gameEndFx: BoardGameEndFx | null = useMemo(() => {
+    if (!effectiveRoom?.result || !myOutcome) return null;
+    return {
+      key: `${effectiveRoom.roomId}:${effectiveRoom.moves.length}:${effectiveRoom.result}`,
+      outcome: myOutcome,
+      result: effectiveRoom.result,
+      reason: effectiveRoom.reason,
+    };
+  }, [effectiveRoom?.roomId, effectiveRoom?.moves.length, effectiveRoom?.result, effectiveRoom?.reason, myOutcome]);
+
   const resultHeadline = effectiveRoom?.result === 'white_wins'
     ? (myOutcome === 'win' ? 'Победа! Белые выиграли' : 'Поражение — белые победили')
     : effectiveRoom?.result === 'black_wins'
@@ -1482,15 +1585,21 @@ function AppInner() {
                   disabled={!canMove}
                   arrows={arrows}
                   onArrowDraw={handleArrowDraw}
+                  onClearArrows={handleClearArrows}
                   playerColor={playerColor}
                   lastMove={lastMove}
                   moveBadge={lastMoveBadge}
                   coordinates={prefs.showCoordinates}
                   animations={prefs.animations}
                   allowCalcMode={Boolean(effectiveRoom && reviewIndex === -1)}
+                  hasTeammate={hasTeammate}
                   onPreviewFenChange={setCalcPreviewFen}
+                  onCalcTacticChange={handleCalcTacticChange}
+                  remoteTactic={remoteTactic}
+                  onDismissRemoteTactic={() => setRemoteTactic(null)}
                   introKey={gameIntroKey}
                   introBanner={introBanner}
+                  gameEndFx={gameEndFx}
                 />
 
                 {reviewIndex >= 0 && (
@@ -1540,11 +1649,14 @@ function AppInner() {
                 ))}
               </div>
 
-              {/* Subtle Ctrl+LMB hint below player card */}
+              {/* Subtle Ctrl+LMB & Hold-RMB smart arrow hint below player card */}
               {effectiveRoom && !waitingMode && !effectiveRoom.result && (
                 <div className="calc-tip-bar">
                   <SvgIcon name="calc" size={14} />
-                  <span>Зажмите <strong>Ctrl + ЛКМ</strong> на доске, чтобы просчитать варианты — при отпускании Ctrl всё вернётся назад</span>
+                  <span>
+                    <strong>Ctrl + ЛКМ</strong> — просчёт тактики{hasTeammate ? ' (видит союзник по команде!)' : ''} ·{' '}
+                    <strong>Зажмите ПКМ</strong> на любой фигуре — стрелки ходов (синие — ваши, оранжевые — соперника)
+                  </span>
                 </div>
               )}
 
@@ -1826,10 +1938,20 @@ function AppInner() {
         </>
       )}
 
-      {/* Centered Game Over Modal in the middle of the screen with Rematch & Analyze */}
+      {/* Centered Game Over Modal in the middle of the screen with celebratory / dramatic animations */}
       {showGameOverModal && effectiveRoom?.result && (
         <div className="modal-overlay game-over-overlay" onClick={() => setShowGameOverModal(false)}>
-          <div className="modal game-over-modal" onClick={e => e.stopPropagation()}>
+          <div
+            className={`modal game-over-modal game-over-modal--${myOutcome || 'draw'}`}
+            onClick={e => e.stopPropagation()}
+          >
+            {myOutcome === 'win' && prefs.animations && (
+              <div className="game-over-confetti" aria-hidden="true">
+                {Array.from({ length: 18 }).map((_, idx) => (
+                  <span key={idx} className={`game-over-confetti__piece game-over-confetti__piece--${idx + 1}`} />
+                ))}
+              </div>
+            )}
             <button
               className="modal__close game-over-modal__close"
               onClick={() => setShowGameOverModal(false)}
@@ -1837,11 +1959,15 @@ function AppInner() {
             >
               <SvgIcon name="close" size={16} />
             </button>
-            <div className={`game-over-modal__emblem game-over-modal__emblem--${myOutcome || 'draw'}`}>
-              <SvgIcon
-                name={myOutcome === 'win' ? 'trophy' : myOutcome === 'loss' ? 'defeat' : 'draw-medal'}
-                size={46}
-              />
+            <div className={`game-over-modal__emblem-wrap game-over-modal__emblem-wrap--${myOutcome || 'draw'}`}>
+              <span className="game-over-modal__rays" aria-hidden="true" />
+              <span className="game-over-modal__ring" aria-hidden="true" />
+              <div className={`game-over-modal__emblem game-over-modal__emblem--${myOutcome || 'draw'}`}>
+                <SvgIcon
+                  name={myOutcome === 'win' ? 'trophy' : myOutcome === 'loss' ? 'defeat' : 'draw-medal'}
+                  size={48}
+                />
+              </div>
             </div>
             <h2 className="game-over-modal__title">{resultHeadline}</h2>
             <p className="game-over-modal__reason">{reasonToRussian(effectiveRoom.reason)}</p>
