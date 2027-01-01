@@ -17,10 +17,11 @@ import type {
 } from './lib/types';
 
 function AppInner() {
+  const [gameMode, setGameMode] = useState<GameMode>('1v1');
   const [game, setGame] = useState(new Chess());
   const [players, setPlayers] = useState<Player[]>([
-    { id: '1', name: 'Вы', rating: 1500, color: 'blue', team: 0 },
-    { id: '2', name: 'Соперник', rating: 1480, color: 'orange', team: 1 }
+    { id: '1', name: 'Вы', rating: 1500, color: 'orange', team: 1 },
+    { id: '2', name: 'Соперник', rating: 1480, color: 'blue', team: 0 }
   ]);
   const [turnIndex, setTurnIndex] = useState(0);
   const [timers, setTimers] = useState<number[]>([600, 600]);
@@ -29,19 +30,14 @@ function AppInner() {
   const [arrows, setArrows] = useState<Arrow[]>([]);
   const [evalState, setEvalState] = useState<EvalState | null>(null);
   const [roomCode, setRoomCode] = useState<string>('A8F2-C1');
-  const [gameMode, setGameMode] = useState<GameMode>('1v1');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [activeMoveIndex, setActiveMoveIndex] = useState(-1);
   const [archives, setArchives] = useState<ArchivedGame[]>([
     {
-      id: '1',
-      date: '2024-12-28',
-      mode: '2v2',
+      id: '1', date: '2024-12-28', mode: '2v2',
       players: ['Алексей', 'Мария', 'Дмитрий', 'Елена'],
-      result: 'win',
-      pgn: '1. e4 e5 2. Nf3 Nc6',
-      moves: [],
+      result: 'win', pgn: '1. e4 e5 2. Nf3 Nc6', moves: [],
       accuracy: { 'Алексей': 85, 'Мария': 78 }
     }
   ]);
@@ -59,25 +55,19 @@ function AppInner() {
         depth: result.depth,
         mate: result.mate
       });
-    } catch (e) {
-      console.error('Eval error:', e);
-    }
+    } catch { /* */ }
   }, []);
 
-  useEffect(() => {
-    updateEval(new Chess().fen());
-  }, []);
+  useEffect(() => { updateEval(new Chess().fen()); }, []);
 
   useEffect(() => {
     if (game.isGameOver()) return;
     const interval = setInterval(() => {
       setTimers(prev => {
-        const newTimers = [...prev];
-        const currentPlayer = Math.floor(turnIndex / (gameMode === '2v2' ? 2 : 1));
-        if (newTimers[currentPlayer] > 0) {
-          newTimers[currentPlayer]--;
-        }
-        return newTimers;
+        const nt = [...prev];
+        const cp = Math.floor(turnIndex / (gameMode === '2v2' ? 2 : 1));
+        if (nt[cp] > 0) nt[cp]--;
+        return nt;
       });
     }, 1000);
     return () => clearInterval(interval);
@@ -105,14 +95,12 @@ function AppInner() {
       const classification = classifyMove(cpLoss, false);
 
       const moveRecord: MoveRecord = {
-        san: move.san,
-        from, to,
+        san: move.san, from, to,
         color: move.color,
         playerIndex: turnIndex,
         evaluation: newEval.score,
         bestMove: newEval.bestMove,
-        cpLoss,
-        classification
+        cpLoss, classification
       };
 
       setMoves(prev => [...prev, moveRecord]);
@@ -137,17 +125,14 @@ function AppInner() {
         setArchives(prev => [archive, ...prev]);
       }
       return true;
-    } catch (e) {
-      console.error('Move error:', e);
-      return false;
-    }
+    } catch { return false; }
   }, [game, turnIndex, players, evalState, moves, gameMode]);
 
   const handleArrowDraw = useCallback((from: string, to: string) => {
     const currentPlayer = players[turnIndex];
     const arrow: Arrow = {
       from, to,
-      color: currentPlayer.color === 'blue' ? '#3B82F6' : '#F97316',
+      color: currentPlayer.team === 0 ? '#3B82F6' : '#F97316',
       teamId: currentPlayer.team
     };
     setArrows(prev => [...prev, arrow]);
@@ -167,13 +152,13 @@ function AppInner() {
   const handleCreateRoom = useCallback((mode: GameMode, playerName: string) => {
     setGameMode(mode);
     const initialPlayers: Player[] = mode === '2v2' ? [
-      { id: '1', name: playerName, rating: 1500, color: 'blue', team: 0 },
-      { id: '2', name: 'Напарник', rating: 1450, color: 'blue', team: 0 },
-      { id: '3', name: 'Соперник 1', rating: 1480, color: 'orange', team: 1 },
-      { id: '4', name: 'Соперник 2', rating: 1520, color: 'orange', team: 1 }
+      { id: '1', name: 'Соперник 1', rating: 1480, color: 'blue', team: 0 },
+      { id: '2', name: 'Соперник 2', rating: 1520, color: 'blue', team: 0 },
+      { id: '3', name: playerName, rating: 1500, color: 'orange', team: 1 },
+      { id: '4', name: 'Напарник', rating: 1450, color: 'orange', team: 1 }
     ] : [
-      { id: '1', name: playerName, rating: 1500, color: 'blue', team: 0 },
-      { id: '2', name: 'Соперник', rating: 1480, color: 'orange', team: 1 }
+      { id: '1', name: 'Соперник', rating: 1480, color: 'blue', team: 0 },
+      { id: '2', name: playerName, rating: 1500, color: 'orange', team: 1 }
     ];
     setPlayers(initialPlayers);
     setGame(new Chess());
@@ -195,15 +180,17 @@ function AppInner() {
 
   const handleReplayMove = useCallback((direction: 'prev' | 'next') => {
     if (!replayGame || replayMoves.length === 0) return;
-    const newIndex = direction === 'next'
+    setReplayIndex(direction === 'next'
       ? Math.min(replayIndex + 1, replayMoves.length)
-      : Math.max(replayIndex - 1, 0);
-    setReplayIndex(newIndex);
+      : Math.max(replayIndex - 1, 0));
   }, [replayGame, replayMoves, replayIndex]);
 
   const currentPlayer = players[turnIndex];
   const topPlayer = players[0];
   const bottomPlayer = players[players.length - 1];
+  const activeTeamPlayer = gameMode === '2v2'
+    ? players.filter(p => p.team === currentPlayer.team).map(p => p.name).join(' + ')
+    : currentPlayer.name;
 
   return (
     <div className="app">
@@ -217,6 +204,21 @@ function AppInner() {
           <VisitorCounter />
         </div>
         <div className="top-bar__actions">
+          {/* Mode Switcher */}
+          <div style={{ display: 'flex', background: '#F3F4F6', borderRadius: 10, padding: 3, marginRight: 8 }}>
+            <button
+              className={`btn btn--sm ${gameMode === '1v1' ? 'btn--primary' : 'btn--ghost'}`}
+              onClick={() => handleCreateRoom('1v1', 'Вы')}
+            >
+              1 × 1
+            </button>
+            <button
+              className={`btn btn--sm ${gameMode === '2v2' ? 'btn--primary' : 'btn--ghost'}`}
+              onClick={() => handleCreateRoom('2v2', 'Вы')}
+            >
+              2 × 2
+            </button>
+          </div>
           <button className="btn btn--secondary" onClick={() => setShowCreateModal(true)}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
@@ -234,6 +236,7 @@ function AppInner() {
 
       <div className="game-layout">
         <div className="game-area">
+          {/* Top Player — opponent (Blue) */}
           <PlayerCard
             player={topPlayer}
             isActive={turnIndex === 0}
@@ -244,23 +247,12 @@ function AppInner() {
           <div className="board-area">
             {replayMode ? (
               <div>
-                <ChessBoard
-                  game={replayGame || new Chess()}
-                  onMove={() => {}}
-                  disabled={true}
-                  arrows={[]}
-                  playerColor="w"
-                  lastMove={null}
-                />
+                <ChessBoard game={replayGame || new Chess()} onMove={() => {}} disabled={true} arrows={[]} playerColor="w" lastMove={null} />
                 <div className="replay-controls">
                   <button className="replay-btn" onClick={() => handleReplayMove('prev')}>◀</button>
-                  <span className="replay-move-number">
-                    {replayIndex} / {replayMoves.length}
-                  </span>
+                  <span className="replay-move-number">{replayIndex} / {replayMoves.length}</span>
                   <button className="replay-btn" onClick={() => handleReplayMove('next')}>▶</button>
-                  <button className="btn btn--sm btn--secondary" onClick={() => setReplayMode(false)}>
-                    Выйти
-                  </button>
+                  <button className="btn btn--sm btn--secondary" onClick={() => setReplayMode(false)}>Выйти</button>
                 </div>
               </div>
             ) : (
@@ -276,6 +268,7 @@ function AppInner() {
             )}
           </div>
 
+          {/* Bottom Player — you (Orange) */}
           <PlayerCard
             player={bottomPlayer}
             isActive={turnIndex === players.length - 1}
@@ -291,11 +284,7 @@ function AppInner() {
                 <div className="status-bar__dot" />
                 <span className="status-bar__text">LIVE</span>
               </div>
-              <div
-                className="status-bar__room"
-                onClick={() => navigator.clipboard.writeText(roomCode).catch(() => {})}
-                title="Нажмите чтобы скопировать"
-              >
+              <div className="status-bar__room" onClick={() => navigator.clipboard.writeText(roomCode).catch(() => {})}>
                 {roomCode}
               </div>
             </div>
@@ -303,26 +292,18 @@ function AppInner() {
             <div className="tabs">
               <button className="tab tab--active">Ходы</button>
               <button className="tab">
-                Чат
-                {chatMessages.length > 0 && (
-                  <span className="tab__count">{chatMessages.length}</span>
-                )}
+                Чат {chatMessages.length > 0 && <span className="tab__count">{chatMessages.length}</span>}
               </button>
             </div>
 
-            <MovesList
-              moves={moves}
-              activeMoveIndex={activeMoveIndex}
-              onMoveClick={setActiveMoveIndex}
-            />
-
+            <MovesList moves={moves} activeMoveIndex={activeMoveIndex} onMoveClick={setActiveMoveIndex} />
             <EvalSection eval={evalState} />
 
             {gameMode === '2v2' && (
               <div className="team-activity">
                 <div className="team-activity__icon">💭</div>
                 <div className="team-activity__text">
-                  <strong>Синие</strong> вместе думают
+                  <strong>{activeTeamPlayer}</strong> — вместе думают
                 </div>
               </div>
             )}
@@ -338,10 +319,7 @@ function AppInner() {
               <div className="invite-widget__title">Пригласить напарника</div>
               <div className="invite-widget__code">
                 <div className="invite-widget__code-value">{roomCode}</div>
-                <button
-                  className="invite-widget__copy"
-                  onClick={() => navigator.clipboard.writeText(roomCode).catch(() => {})}
-                >
+                <button className="invite-widget__copy" onClick={() => navigator.clipboard.writeText(roomCode).catch(() => {})}>
                   Копировать
                 </button>
               </div>
@@ -350,17 +328,10 @@ function AppInner() {
         </div>
       </div>
 
-      <GameArchive
-        games={archives}
-        onGameClick={handleGameClick}
-        onCreateRoom={() => setShowCreateModal(true)}
-      />
+      <GameArchive games={archives} onGameClick={handleGameClick} onCreateRoom={() => setShowCreateModal(true)} />
 
       {showCreateModal && (
-        <CreateRoomModal
-          onClose={() => setShowCreateModal(false)}
-          onCreate={handleCreateRoom}
-        />
+        <CreateRoomModal onClose={() => setShowCreateModal(false)} onCreate={handleCreateRoom} />
       )}
     </div>
   );
