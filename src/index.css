@@ -134,10 +134,11 @@ body {
 /* Layout */
 .game-layout {
   display: grid;
-  grid-template-columns: 1fr 380px;
+  grid-template-columns: minmax(400px, 560px) 380px;
   gap: 24px;
-  max-width: 1400px;
+  max-width: 1000px;
   margin: 0 auto;
+  justify-content: center;
 }
 
 /* Cards */
@@ -148,13 +149,13 @@ body {
   overflow: hidden;
 }
 
-/* Game Area — строго по ширине доски */
+/* Game Area */
 .game-area {
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: min(70vh, 560px);
-  max-width: 100%;
+  width: 100%;
+  max-width: 560px;
   margin: 0 auto;
 }
 
@@ -237,12 +238,14 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 100%;
 }
 
 .board-wrapper {
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
+  max-width: 560px;
 }
 
 .chess-board {
@@ -324,6 +327,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  width: 100%;
+}
+
+.right-column .card {
+  width: 100%;
 }
 
 /* Status bar */
@@ -716,9 +724,10 @@ body {
 /* Archive */
 .archive-section {
   margin-top: 32px;
-  max-width: 1400px;
+  max-width: 1000px;
   margin-left: auto;
   margin-right: auto;
+  padding: 0 20px;
 }
 
 .archive-section__header {
