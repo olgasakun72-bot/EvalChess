@@ -61,20 +61,22 @@ npm run build
 
 Автоматический деплой настроен через GitHub Actions.
 
-### Настройка в GitHub
+### ⚙️ Настройка в GitHub (один раз)
 
 1. Откройте репозиторий на GitHub
 2. Перейдите в **Settings** → **Pages**
 3. В разделе **Build and deployment**:
-   - Source: **GitHub Actions**
-4. После мержа PR в `main` автоматически запустится деплой
+   - **Source**: переключите с `Deploy from a branch` на **`GitHub Actions`**
+4. После мержа PR в `main` автоматически запустится деплой (~2 мин)
 
-### Локальный запуск для GitHub Pages
+Сайт будет доступен по адресу: **https://olgasakun72-bot.github.io/EvalChess/**
+
+### 🛠 Локальная сборка
 
 ```bash
-BASE_URL=/EvalChess/ npm run build
-# Или просто:
 npm run build
+# Preview:
+npm run preview
 ```
 
 ### Счётчик посетителей
