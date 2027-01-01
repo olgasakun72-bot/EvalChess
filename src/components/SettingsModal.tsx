@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
 import { measureServerPing, type WsStatus } from '../lib/ws';
-import type { SidePreference } from '../lib/types';
-
-export type ThemeMode = 'light' | 'dark';
+import { BOT_DIFFICULTY_LIST, BOT_PRESETS, type EloRecord } from '../lib/elo';
+import type { BotDifficulty, SidePreference, ThemeMode } from '../lib/types';
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -11,6 +10,7 @@ interface SettingsModalProps {
   onConnectServer: (url: string) => void;
   onResetServer: () => void;
   profile: { name: string; color: string };
+  eloRecord: EloRecord;
   onSaveNickname: (name: string) => void;
   showCoordinates: boolean;
   onToggleCoordinates: (v: boolean) => void;
@@ -20,6 +20,8 @@ interface SettingsModalProps {
   onChangeTheme: (t: ThemeMode) => void;
   defaultSide: SidePreference;
   onChangeDefaultSide: (s: SidePreference) => void;
+  botDifficulty: BotDifficulty;
+  onChangeBotDifficulty: (d: BotDifficulty) => void;
 }
 
 const STATUS_TEXT: Record<WsStatus, string> = {
@@ -36,6 +38,7 @@ export default function SettingsModal({
   onConnectServer,
   onResetServer,
   profile,
+  eloRecord,
   onSaveNickname,
   showCoordinates,
   onToggleCoordinates,
@@ -45,6 +48,8 @@ export default function SettingsModal({
   onChangeTheme,
   defaultSide,
   onChangeDefaultSide,
+  botDifficulty,
+  onChangeBotDifficulty,
 }: SettingsModalProps) {
   const [urlInput, setUrlInput] = useState(wsUrl);
   const [nickInput, setNickInput] = useState(profile.name);
@@ -153,10 +158,13 @@ export default function SettingsModal({
             </p>
           </div>
 
-          {/* Profile section */}
+          {/* Profile + ELO section */}
           <div className="settings-section">
             <div className="settings-section__head">
               <span className="settings-section__title">Временный аккаунт (IP → ник)</span>
+              <span className="settings-elo-pill">
+                ELO {eloRecord.elo} · {eloRecord.wins}В / {eloRecord.draws}Н / {eloRecord.losses}П
+              </span>
             </div>
             <div className="profile-panel__row">
               <span
@@ -182,28 +190,47 @@ export default function SettingsModal({
             </div>
           </div>
 
-          {/* Interface section */}
+          {/* Theme + Bot + Preferences section */}
           <div className="settings-section">
             <div className="settings-section__head">
               <span className="settings-section__title">Внешний вид и партии</span>
             </div>
 
             <label>Тема оформления</label>
-            <div className="theme-picker">
-              <button
-                type="button"
-                className={`side-picker__btn ${theme === 'light' ? 'side-picker__btn--active' : ''}`}
-                onClick={() => onChangeTheme('light')}
-              >
-                ☀️ Светлая
-              </button>
-              <button
-                type="button"
-                className={`side-picker__btn ${theme === 'dark' ? 'side-picker__btn--active' : ''}`}
-                onClick={() => onChangeTheme('dark')}
-              >
-                🌙 Ночная
-              </button>
+            <div className="side-picker">
+              {([
+                { value: 'light', label: '☀️ Светлая' },
+                { value: 'night', label: '🌙 Ночная' },
+                { value: 'black', label: '⬛ Чёрная' },
+              ] as const).map(opt => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`side-picker__btn ${theme === opt.value ? 'side-picker__btn--active' : ''}`}
+                  onClick={() => onChangeTheme(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <label>Сложность бота по умолчанию</label>
+            <div className="bot-picker">
+              {BOT_DIFFICULTY_LIST.map(id => {
+                const p = BOT_PRESETS[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`bot-picker__btn ${botDifficulty === id ? 'bot-picker__btn--active' : ''}`}
+                    onClick={() => onChangeBotDifficulty(id)}
+                    title={p.desc}
+                  >
+                    <span className="bot-picker__name">{p.label}</span>
+                    <span className="bot-picker__elo">{p.elo}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <label>Сторона по умолчанию при новой партии</label>

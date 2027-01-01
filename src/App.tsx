@@ -7,15 +7,25 @@ import EvalSection from './components/EvalSection';
 import ChatPanel from './components/ChatPanel';
 import GameArchive from './components/GameArchive';
 import CreateRoomModal from './components/CreateRoomModal';
-import SettingsModal, { type ThemeMode } from './components/SettingsModal';
+import SettingsModal from './components/SettingsModal';
 import VisitorCounter from './components/VisitorCounter';
 import ErrorBoundary from './components/ErrorBoundary';
 import Puzzles from './components/Puzzles';
 import Trainer from './components/Trainer';
 import TeamManager from './components/TeamManager';
 import ReplayModal from './components/ReplayModal';
-import { evaluatePositionWithBestMove } from './lib/stockfish';
-import { classifyMove, calculateCpLoss } from './lib/evaluation';
+import { chooseBotMove, evaluatePositionWithBestMove } from './lib/stockfish';
+import { evaluatePlayedMove } from './lib/evaluation';
+import {
+  BOT_DIFFICULTY_LIST,
+  BOT_PRESETS,
+  DEFAULT_ELO,
+  calculateEloChange,
+  formatEloDelta,
+  loadEloRecord,
+  saveEloRecord,
+  type EloRecord,
+} from './lib/elo';
 import { recordPageView, recordTodayVisit } from './lib/counter';
 import {
   buildInviteLink, setRoomInUrl, connectWs, disconnectWs, isWsConnected,
@@ -23,8 +33,9 @@ import {
   type WsResponse, type WsStatus,
 } from './lib/ws';
 import type {
-  Player, ServerMove, ChatMessage, Arrow, EvalState,
+  Player, ServerMove, MoveRecord, ChatMessage, Arrow, EvalState,
   ArchivedGame, GameMode, RoomState, PieceColor, SidePreference,
+  BotDifficulty, ThemeMode,
 } from './lib/types';
 
 type AppMode = 'play' | 'puzzles' | 'trainer';
@@ -39,23 +50,37 @@ interface AppPrefs {
   defaultSide: SidePreference;
   theme: ThemeMode;
   animations: boolean;
+  botDifficulty: BotDifficulty;
+}
+
+function normalizeTheme(val: unknown): ThemeMode {
+  if (val === 'black') return 'black';
+  if (val === 'night' || val === 'dark') return 'night';
+  return 'light';
+}
+
+function normalizeDifficulty(val: unknown): BotDifficulty {
+  if (val === 'novice' || val === 'amateur' || val === 'club' || val === 'master') return val;
+  return 'club';
 }
 
 function loadPrefs(): AppPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { showCoordinates: true, defaultSide: 'random', theme: 'light', animations: true };
+    if (!raw) {
+      return { showCoordinates: true, defaultSide: 'random', theme: 'light', animations: true, botDifficulty: 'club' };
+    }
     const parsed = JSON.parse(raw);
     const side: SidePreference = parsed.defaultSide === 'w' || parsed.defaultSide === 'b' ? parsed.defaultSide : 'random';
-    const theme: ThemeMode = parsed.theme === 'dark' ? 'dark' : 'light';
     return {
       showCoordinates: parsed.showCoordinates !== false,
       defaultSide: side,
-      theme,
+      theme: normalizeTheme(parsed.theme),
       animations: parsed.animations !== false,
+      botDifficulty: normalizeDifficulty(parsed.botDifficulty),
     };
   } catch {
-    return { showCoordinates: true, defaultSide: 'random', theme: 'light', animations: true };
+    return { showCoordinates: true, defaultSide: 'random', theme: 'light', animations: true, botDifficulty: 'club' };
   }
 }
 
@@ -151,6 +176,8 @@ function createOfflineRoom(
   mode: GameMode,
   timeControl: string,
   preferredSide: SidePreference = 'random',
+  elo: number = DEFAULT_ELO,
+  vsBot?: BotDifficulty,
 ): RoomState {
   const [w, b] = timersFromControl(timeControl);
   const mySide = resolveSide(preferredSide);
@@ -163,28 +190,62 @@ function createOfflineRoom(
     seat: 0,
     isAdmin: true,
     isBot: false,
+    elo,
     connected: true,
   };
+  const players: Player[] = [me];
+  if (vsBot && mode === '1v1') {
+    const preset = BOT_PRESETS[vsBot] || BOT_PRESETS.club;
+    const botSide: PieceColor = mySide === 'w' ? 'b' : 'w';
+    players.push({
+      id: 'local-bot',
+      name: `Бот · ${preset.label}`,
+      color: '#64748B',
+      side: botSide,
+      team: botSide === 'w' ? 0 : 1,
+      seat: 0,
+      isAdmin: false,
+      isBot: true,
+      botDifficulty: vsBot,
+      elo: preset.elo,
+      connected: true,
+    });
+  }
+  const whitePlayer = players.find(p => p.side === 'w');
   return {
-    roomId: 'local',
+    roomId: `local-${Date.now()}`,
     code: 'ЛОКАЛЬНО',
     mode,
     timeControl,
     fen: new Chess().fen(),
     moves: [],
-    players: [me],
-    activePlayerId: mySide === 'w' ? me.id : null,
+    players,
+    activePlayerId: whitePlayer?.id || null,
     myPlayerId: me.id,
     timers: [w, b],
-    status: 'waiting',
+    status: players.length >= 2 ? 'playing' : 'waiting',
     result: null,
+    botDifficulty: vsBot,
     createdAt: Date.now(),
   };
 }
 
 function pgnFromMoves(moves: ServerMove[]): string {
-  return moves.map((m, i) => `${i % 2 === 0 ? `${Math.floor(i / 2) + 1}. ` : ''}${m.san}`).join(' ');
+  const parts: string[] = [];
+  for (let i = 0; i < moves.length; i++) {
+    if (i % 2 === 0) parts.push(`${Math.floor(i / 2) + 1}.`);
+    parts.push(moves[i].san);
+  }
+  return parts.join(' ');
 }
+
+const THEME_ORDER: ThemeMode[] = ['light', 'night', 'black'];
+const THEME_ICON: Record<ThemeMode, string> = { light: '☀️', night: '🌙', black: '⬛' };
+const THEME_TITLE: Record<ThemeMode, string> = {
+  light: 'Тема: Светлая (нажмите для Ночной)',
+  night: 'Тема: Ночная (нажмите для Чёрной)',
+  black: 'Тема: Чёрная AMOLED (нажмите для Светлой)',
+};
 
 function AppInner() {
   useEffect(() => {
@@ -196,6 +257,8 @@ function AppInner() {
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
   const [profile, setProfile] = useState(loadLocalProfile);
   const [prefs, setPrefs] = useState(loadPrefs);
+  const [eloRecord, setEloRecord] = useState<EloRecord>(loadEloRecord);
+  const [lastEloDelta, setLastEloDelta] = useState<number | null>(null);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [offlineRoom, setOfflineRoom] = useState<RoomState | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -215,7 +278,9 @@ function AppInner() {
   const roomIdRef = useRef<string | null>(null);
   const archivedResultRef = useRef<string | null>(null);
   const manualLeaveRef = useRef(false);
+  const pendingBotDiffRef = useRef<BotDifficulty | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const moveAnalysisCacheRef = useRef<Map<string, MoveRecord>>(new Map());
   const createDefaultsRef = useRef<{ mode: GameMode; timeControl: string; preferredSide: SidePreference }>({
     mode: '1v1',
     timeControl: '10+5',
@@ -254,6 +319,7 @@ function AppInner() {
         if (isNewRoom) {
           setChatMessages([]);
           setArrows([]);
+          setLastEloDelta(null);
         }
         setOfflineRoom(null);
         setRoom(msg);
@@ -262,6 +328,11 @@ function AppInner() {
         if (isNewRoom || new URLSearchParams(window.location.search).get('room') !== msg.code) {
           setRoomInUrl(msg.code);
         }
+        if (msg.type === 'room_created' && pendingBotDiffRef.current) {
+          const diff = pendingBotDiffRef.current;
+          pendingBotDiffRef.current = null;
+          sendWs({ type: 'enable_bot', difficulty: diff });
+        }
         break;
       }
       case 'room_left': {
@@ -269,6 +340,7 @@ function AppInner() {
         setRoom(null);
         setChatMessages([]);
         setArrows([]);
+        setLastEloDelta(null);
         setRoomInUrl(null);
         clearSavedRoom();
         break;
@@ -351,22 +423,101 @@ function AppInner() {
   }, [handleServerMessage]);
 
   // -------------------------------------------------------------------------
-  // Evaluation & local clock (offline mode only; server owns online clocks)
+  // Incremental per-move analysis (strictly legal) for badges & move list
   // -------------------------------------------------------------------------
-  const boardFen = effectiveRoom?.fen || new Chess().fen();
+  const analyzedMoves: MoveRecord[] = useMemo(() => {
+    const raw = effectiveRoom?.moves || [];
+    const rId = effectiveRoom?.roomId || 'none';
+    if (raw.length === 0) return [];
+
+    const cache = moveAnalysisCacheRef.current;
+    const result: MoveRecord[] = [];
+    const replay = new Chess();
+
+    for (let i = 0; i < raw.length; i++) {
+      const m = raw[i];
+      const fenBefore = replay.fen();
+      const cacheKey = `${rId}:${i}:${m.from}${m.to}:${m.san}`;
+
+      let mv;
+      try {
+        mv = replay.move({ from: m.from, to: m.to, promotion: 'q' });
+      } catch {
+        mv = null;
+      }
+
+      const cached = cache.get(cacheKey);
+      if (cached) {
+        result.push(cached);
+        continue;
+      }
+
+      let record: MoveRecord;
+      if (mv) {
+        const ev = evaluatePlayedMove(fenBefore, m.from, m.to, mv.promotion);
+        record = {
+          san: m.san,
+          from: m.from,
+          to: m.to,
+          color: m.color,
+          playerIndex: i,
+          evaluation: ev.evalAfterWhite,
+          bestMove: ev.bestMoveBefore,
+          bestMoveSan: ev.bestMoveBeforeSan,
+          cpLoss: ev.cpLoss,
+          classification: ev.classification,
+        };
+      } else {
+        record = {
+          san: m.san,
+          from: m.from,
+          to: m.to,
+          color: m.color,
+          playerIndex: i,
+          evaluation: null,
+          bestMove: null,
+          cpLoss: null,
+          classification: null,
+        };
+      }
+      if (cache.size > 400) cache.clear();
+      cache.set(cacheKey, record);
+      result.push(record);
+    }
+    return result;
+  }, [effectiveRoom?.roomId, effectiveRoom?.moves]);
+
+  // -------------------------------------------------------------------------
+  // Live evaluation (advantage bar ONLY — no best-move hints in live play!)
+  // -------------------------------------------------------------------------
+  const displayedFen = useMemo(() => {
+    if (!effectiveRoom) return new Chess().fen();
+    if (reviewIndex >= 0) {
+      const chess = new Chess();
+      for (let i = 0; i <= reviewIndex && i < effectiveRoom.moves.length; i++) {
+        try {
+          chess.move({ from: effectiveRoom.moves[i].from, to: effectiveRoom.moves[i].to, promotion: 'q' });
+        } catch { break; }
+      }
+      return chess.fen();
+    }
+    return effectiveRoom.fen;
+  }, [effectiveRoom?.fen, effectiveRoom?.moves, reviewIndex]);
 
   useEffect(() => {
     try {
-      const result = evaluatePositionWithBestMove(boardFen);
+      const result = evaluatePositionWithBestMove(displayedFen, 2);
       setEvalState({
         score: result.score,
-        bestMove: result.bestMove || '—',
-        depth: 1,
+        bestMove: result.bestMove || '',
+        bestMoveSan: result.bestMoveSan || '',
+        depth: result.depth,
         mate: result.mate,
       });
     } catch { /* */ }
-  }, [boardFen]);
+  }, [displayedFen]);
 
+  // Local clock (offline mode only; server owns online clocks)
   useEffect(() => {
     if (!offlineRoom || offlineRoom.result || offlineRoom.status !== 'playing') return;
     const interval = setInterval(() => {
@@ -385,71 +536,86 @@ function AppInner() {
     return () => clearInterval(interval);
   }, [offlineRoom?.roomId, offlineRoom?.status, offlineRoom?.result]);
 
-  // Bot reply in an online room (server-enabled bot)
+  // Bot reply in an online room (uses chosen bot difficulty!)
   useEffect(() => {
     if (!room || room.result || !isWsConnected()) return;
     const active = activePlayerOf(room);
     if (!active?.isBot || room.botOwnerId !== room.myPlayerId) return;
+    const diff: BotDifficulty = active.botDifficulty || room.botDifficulty || prefs.botDifficulty;
     const timer = setTimeout(() => {
-      const best = evaluatePositionWithBestMove(room.fen).bestMove;
-      if (!best) return;
+      const mv = chooseBotMove(room.fen, diff);
+      if (!mv) return;
       sendWs({
         type: 'make_move',
-        from: best.slice(0, 2),
-        to: best.slice(2, 4),
-        promotion: best[4],
+        from: mv.from,
+        to: mv.to,
+        promotion: mv.promotion,
         byBot: true,
       });
-    }, 550);
+    }, 480);
     return () => clearTimeout(timer);
-  }, [room]);
+  }, [room, prefs.botDifficulty]);
 
-  // Bot reply in offline mode
+  // Bot reply in offline mode (uses chosen bot difficulty!)
   useEffect(() => {
     if (!offlineRoom || offlineRoom.result) return;
     const active = activePlayerOf(offlineRoom);
     if (!active?.isBot) return;
+    const diff: BotDifficulty = active.botDifficulty || offlineRoom.botDifficulty || prefs.botDifficulty;
     const timer = setTimeout(() => {
-      const best = evaluatePositionWithBestMove(offlineRoom.fen).bestMove;
-      if (!best) return;
-      setOfflineRoom(prev => prev ? applyOfflineMove(prev, best.slice(0, 2), best.slice(2, 4), best[4]) : null);
-    }, 550);
+      const mv = chooseBotMove(offlineRoom.fen, diff);
+      if (!mv) return;
+      setOfflineRoom(prev => prev ? applyOfflineMove(prev, mv.from, mv.to, mv.promotion) : null);
+    }, 480);
     return () => clearTimeout(timer);
-  }, [offlineRoom]);
+  }, [offlineRoom, prefs.botDifficulty]);
 
-  // Archive finished games once
+  // Archive finished games & update real FIDE ELO once
   useEffect(() => {
     if (!effectiveRoom?.result) return;
-    const key = `${effectiveRoom.code}:${effectiveRoom.moves.length}:${effectiveRoom.result}`;
+    const key = `${effectiveRoom.roomId}:${effectiveRoom.moves.length}:${effectiveRoom.result}`;
     if (archivedResultRef.current === key) return;
     archivedResultRef.current = key;
 
     const whiteWon = effectiveRoom.result === 'white_wins';
-    const outcome = effectiveRoom.result === 'draw' ? 'draw'
+    const outcome: 'win' | 'loss' | 'draw' = effectiveRoom.result === 'draw'
+      ? 'draw'
       : (whiteWon ? (mySide === 'b' ? 'loss' : 'win') : (mySide === 'w' ? 'loss' : 'win'));
 
-    const gameCopy = new Chess();
-    const lossByPlayer: Record<string, number[]> = {};
-    const playerNameById = new Map(effectiveRoom.players.map(p => [p.id, p.name]));
-
-    const moveRecords = effectiveRoom.moves.map((m, idx) => {
-      let cpLoss: number | null = null;
-      let classification = null;
-      try {
-        const evBefore = evaluatePositionWithBestMove(gameCopy.fen()).score;
-        gameCopy.move({ from: m.from, to: m.to, promotion: 'q' });
-        const evAfter = evaluatePositionWithBestMove(gameCopy.fen()).score;
-        const sign = m.color === 'w' ? 1 : -1;
-        cpLoss = calculateCpLoss(sign * evBefore, sign * evAfter);
-        classification = classifyMove(cpLoss);
-        const pName = playerNameById.get(m.playerId) || (m.color === 'w' ? 'Белые' : 'Чёрные');
-        (lossByPlayer[pName] ||= []).push(cpLoss);
-      } catch { /* */ }
-      return {
-        san: m.san, from: m.from, to: m.to, color: m.color,
-        playerIndex: idx, evaluation: null, bestMove: null, cpLoss, classification,
-      };
+    // Compute accurate opponent ELO (bot preset ELO or human opponent ELO)
+    const opponents = effectiveRoom.players.filter(p => p.side && p.side !== mySide);
+    const oppElos = opponents.map(op => {
+      if (typeof op.elo === 'number') return op.elo;
+      if (op.isBot) return BOT_PRESETS[op.botDifficulty || effectiveRoom.botDifficulty || prefs.botDifficulty].elo;
+      return DEFAULT_ELO;
     });
+    const avgOppElo = oppElos.length > 0
+      ? Math.round(oppElos.reduce((a, b) => a + b, 0) / oppElos.length)
+      : DEFAULT_ELO;
+
+    const actualScore: 1 | 0.5 | 0 = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
+    const { newElo, delta } = calculateEloChange(eloRecord.elo, avgOppElo, actualScore, eloRecord.games);
+    const nextEloRecord: EloRecord = {
+      elo: newElo,
+      games: eloRecord.games + 1,
+      wins: eloRecord.wins + (outcome === 'win' ? 1 : 0),
+      draws: eloRecord.draws + (outcome === 'draw' ? 1 : 0),
+      losses: eloRecord.losses + (outcome === 'loss' ? 1 : 0),
+    };
+    saveEloRecord(nextEloRecord);
+    setEloRecord(nextEloRecord);
+    setLastEloDelta(delta);
+
+    const playerNameById = new Map(effectiveRoom.players.map(p => [p.id, p.name]));
+    const lossByPlayer: Record<string, number[]> = {};
+    for (let i = 0; i < effectiveRoom.moves.length; i++) {
+      const m = effectiveRoom.moves[i];
+      const rec = analyzedMoves[i];
+      if (rec?.cpLoss !== null && rec?.cpLoss !== undefined) {
+        const pName = playerNameById.get(m.playerId) || (m.color === 'w' ? 'Белые' : 'Чёрные');
+        (lossByPlayer[pName] ||= []).push(rec.cpLoss);
+      }
+    }
 
     const accuracy: Record<string, number> = {};
     for (const [name, losses] of Object.entries(lossByPlayer)) {
@@ -467,15 +633,17 @@ function AppInner() {
       players: effectiveRoom.players.map(p => p.name),
       result: outcome,
       pgn: pgnFromMoves(effectiveRoom.moves),
-      moves: moveRecords,
+      moves: analyzedMoves,
       accuracy,
+      eloDelta: delta,
+      newElo,
     };
     setArchives(prev => {
       const next = [archive, ...prev].slice(0, 30);
       try { localStorage.setItem(ARCHIVES_KEY, JSON.stringify(next)); } catch { /* */ }
       return next;
     });
-  }, [effectiveRoom?.result, effectiveRoom?.code, effectiveRoom?.moves.length]);
+  }, [effectiveRoom?.result, effectiveRoom?.roomId, effectiveRoom?.moves.length]);
 
   // -------------------------------------------------------------------------
   // Actions
@@ -485,18 +653,25 @@ function AppInner() {
     timeControl: string,
     nickname?: string,
     preferredSide: SidePreference = prefs.defaultSide,
+    vsBot?: BotDifficulty,
   ) => {
     createDefaultsRef.current = { mode, timeControl, preferredSide };
     manualLeaveRef.current = false;
     setShowCreateModal(false);
     setReviewIndex(-1);
     setReplayGame(null);
+    setLastEloDelta(null);
     setAppMode('play');
+
+    if (vsBot) {
+      updatePrefs({ botDifficulty: vsBot });
+    }
 
     if (nickname && nickname !== profile.name && isWsConnected()) {
       sendWs({ type: 'update_profile', name: nickname });
     }
     if (isWsConnected()) {
+      pendingBotDiffRef.current = mode === '1v1' && vsBot ? vsBot : null;
       setRoomInUrl(null);
       roomIdRef.current = null;
       setRoom(null);
@@ -508,15 +683,17 @@ function AppInner() {
         mode,
         timeControl,
         preferredSide,
+        eloRecord.elo,
+        mode === '1v1' ? vsBot : undefined,
       );
       roomIdRef.current = null;
       setRoom(null);
       setRoomInUrl(null);
       clearSavedRoom();
       setOfflineRoom(local);
-      notify('Сервер не подключён — запущена локальная партия');
+      notify(vsBot ? `Запущена партия с ботом (${BOT_PRESETS[vsBot].label})` : 'Сервер не подключён — запущена локальная партия');
     }
-  }, [profile, prefs.defaultSide, notify]);
+  }, [profile, prefs.defaultSide, eloRecord.elo, notify]);
 
   const handleJoinRoom = useCallback((rawCode?: string) => {
     const code = (rawCode ?? joinCode).trim().toUpperCase();
@@ -545,6 +722,7 @@ function AppInner() {
     } else {
       setOfflineRoom(null);
       setArrows([]);
+      setLastEloDelta(null);
       roomIdRef.current = null;
     }
     clearSavedRoom();
@@ -594,31 +772,40 @@ function AppInner() {
     return false;
   }, [effectiveRoom, reviewIndex, mySide, room, offlineRoom]);
 
-  const handlePlayWithBot = useCallback(() => {
+  const handlePlayWithBot = useCallback((difficulty: BotDifficulty = prefs.botDifficulty) => {
+    const preset = BOT_PRESETS[difficulty] || BOT_PRESETS.club;
     if (room && isWsConnected()) {
-      sendWs({ type: 'enable_bot' });
+      sendWs({ type: 'enable_bot', difficulty });
       return;
     }
     setOfflineRoom(prev => {
-      const base = prev || createOfflineRoom(profile, '1v1', '10+5', prefs.defaultSide);
+      const base = prev || createOfflineRoom(profile, '1v1', '10+5', prefs.defaultSide, eloRecord.elo);
       if (base.players.length > 1) return base;
       const botSide: PieceColor = base.players[0].side === 'w' ? 'b' : 'w';
       const bot: Player = {
         id: 'local-bot',
-        name: 'Бот EvalChess',
+        name: `Бот · ${preset.label}`,
         color: '#64748B',
         side: botSide,
         team: botSide === 'w' ? 0 : 1,
         seat: 0,
         isAdmin: false,
         isBot: true,
+        botDifficulty: difficulty,
+        elo: preset.elo,
         connected: true,
       };
       const players = [...base.players, bot];
       const whitePlayer = players.find(p => p.side === 'w');
-      return { ...base, players, activePlayerId: whitePlayer?.id || null, status: 'playing' };
+      return {
+        ...base,
+        players,
+        activePlayerId: whitePlayer?.id || null,
+        status: 'playing',
+        botDifficulty: difficulty,
+      };
     });
-  }, [room, profile, prefs.defaultSide]);
+  }, [room, profile, prefs.defaultSide, prefs.botDifficulty, eloRecord.elo]);
 
   const handleAssignPlayers = useCallback((assignments: { playerId: string; side: PieceColor; seat: number }[]) => {
     sendWs({ type: 'assign_players', assignments });
@@ -684,8 +871,17 @@ function AppInner() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = prefs.theme;
+    if (prefs.theme === 'light') {
+      delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = prefs.theme;
+    }
   }, [prefs.theme]);
+
+  const cycleTheme = useCallback(() => {
+    const nextIdx = (THEME_ORDER.indexOf(prefs.theme) + 1) % THEME_ORDER.length;
+    updatePrefs({ theme: THEME_ORDER[nextIdx] });
+  }, [prefs.theme, updatePrefs]);
 
   const copyInvite = useCallback(() => {
     if (!effectiveRoom) return;
@@ -699,83 +895,90 @@ function AppInner() {
   // Derived board / player display
   // -------------------------------------------------------------------------
   const boardGame = useMemo(() => {
-    if (!effectiveRoom) return new Chess();
-    if (reviewIndex >= 0) {
-      const chess = new Chess();
-      for (let i = 0; i <= reviewIndex && i < effectiveRoom.moves.length; i++) {
-        try {
-          chess.move({
-            from: effectiveRoom.moves[i].from,
-            to: effectiveRoom.moves[i].to,
-            promotion: 'q',
-          });
-        } catch { break; }
-      }
-      return chess;
-    }
-    try { return new Chess(effectiveRoom.fen); }
+    try { return new Chess(displayedFen); }
     catch { return new Chess(); }
-  }, [effectiveRoom?.fen, effectiveRoom?.moves, reviewIndex]);
+  }, [displayedFen]);
 
-  const lastMove = useMemo(() => {
-    if (!effectiveRoom?.moves.length) return null;
-    const idx = reviewIndex >= 0 ? Math.min(reviewIndex, effectiveRoom.moves.length - 1) : effectiveRoom.moves.length - 1;
-    const m = effectiveRoom.moves[idx];
-    return m ? { from: m.from, to: m.to } : null;
+  const displayedMoveIdx = useMemo(() => {
+    if (!effectiveRoom?.moves.length) return -1;
+    return reviewIndex >= 0
+      ? Math.min(reviewIndex, effectiveRoom.moves.length - 1)
+      : effectiveRoom.moves.length - 1;
   }, [effectiveRoom?.moves, reviewIndex]);
 
-  const playerColor: 'w' | 'b' = mySide === 'b' ? 'b' : 'w';
-  const topSide: PieceColor = playerColor === 'w' ? 'b' : 'w';
-  const bottomSide: PieceColor = playerColor;
+  const lastMove = useMemo(() => {
+    if (displayedMoveIdx < 0 || !effectiveRoom) return null;
+    const m = effectiveRoom.moves[displayedMoveIdx];
+    return m ? { from: m.from, to: m.to } : null;
+  }, [effectiveRoom?.moves, displayedMoveIdx]);
 
-  const playersOn = useCallback((side: PieceColor) =>
-    (effectiveRoom?.players || []).filter(p => p.side === side).sort((a, b) => a.seat - b.seat),
-    [effectiveRoom?.players]
-  );
+  const lastMoveBadge = useMemo(() => {
+    if (displayedMoveIdx < 0) return null;
+    const rec = analyzedMoves[displayedMoveIdx];
+    if (!rec?.classification) return null;
+    return { sq: rec.to, classification: rec.classification };
+  }, [analyzedMoves, displayedMoveIdx]);
 
-  const topPlayers = playersOn(topSide);
-  const bottomPlayers = playersOn(bottomSide);
-  const is2v2 = effectiveRoom?.mode === '2v2';
-  const topSlots: (Player | null)[] = is2v2
-    ? [topPlayers.find(p => p.seat === 0) || null, topPlayers.find(p => p.seat === 1) || null]
-    : [topPlayers[0] || null];
-  const bottomSlots: (Player | null)[] = is2v2
-    ? [bottomPlayers.find(p => p.seat === 0) || null, bottomPlayers.find(p => p.seat === 1) || null]
-    : [bottomPlayers[0] || null];
   const activePlayer = activePlayerOf(effectiveRoom);
-  const isMyTurn = Boolean(
-    effectiveRoom && effectiveRoom.status === 'playing' &&
-    activePlayer?.id === effectiveRoom.myPlayerId && reviewIndex === -1
+  const playerColor: PieceColor = mySide || 'w';
+  const bottomSide: PieceColor = playerColor;
+  const topSide: PieceColor = playerColor === 'w' ? 'b' : 'w';
+  const is2v2 = effectiveRoom?.mode === '2v2';
+
+  const sideSlots = (side: PieceColor): (Player | null)[] => {
+    const count = is2v2 ? 2 : 1;
+    const list = (effectiveRoom?.players || [])
+      .filter(p => p.side === side)
+      .sort((a, b) => a.seat - b.seat)
+      .map(p => (p.id === effectiveRoom?.myPlayerId ? { ...p, elo: eloRecord.elo } : p));
+    const slots: (Player | null)[] = [];
+    for (let i = 0; i < count; i++) slots.push(list[i] || null);
+    return slots;
+  };
+
+  const topSlots = sideSlots(topSide);
+  const bottomSlots = sideSlots(bottomSide);
+
+  const canMove = Boolean(
+    effectiveRoom &&
+    effectiveRoom.status === 'playing' &&
+    !effectiveRoom.result &&
+    reviewIndex === -1 &&
+    activePlayer &&
+    activePlayer.id === effectiveRoom.myPlayerId
   );
+
   const waitingMode = !effectiveRoom || effectiveRoom.status === 'waiting';
-  const canMove = isMyTurn && !boardGame.isGameOver() && reviewIndex === -1;
-
-  const activeTeamText = useMemo(() => {
-    if (!effectiveRoom || effectiveRoom.mode !== '2v2' || !activePlayer?.side) return '';
-    return playersOn(activePlayer.side).map(p => p.name).join(' + ');
-  }, [effectiveRoom, activePlayer, playersOn]);
-
-  const resultText = effectiveRoom?.result
-    ? effectiveRoom.result === 'draw' ? 'Ничья'
-      : effectiveRoom.result === 'white_wins' ? 'Победа белых' : 'Победа чёрных'
+  const activeTeamText = activePlayer && is2v2
+    ? effectiveRoom.players.filter(p => p.side === activePlayer.side).map(p => p.name).join(' и ')
     : null;
+
+  const resultText = effectiveRoom?.result === 'white_wins'
+    ? 'Белые победили!'
+    : effectiveRoom?.result === 'black_wins'
+      ? 'Чёрные победили!'
+      : effectiveRoom?.result === 'draw'
+        ? 'Ничья!'
+        : null;
 
   const serverTitle = wsStatus === 'connected'
     ? 'Сервер подключён — открыть настройки'
     : wsStatus === 'connecting'
-      ? 'Подключаемся к серверу… — открыть настройки'
+      ? 'Подключаемся к серверу…'
       : 'Сервер не подключён — открыть настройки';
 
   return (
     <div className="app">
-      {/* Fixed-height Top Bar (never shifts layout) */}
       <div className="top-bar">
         <div className="top-bar__left">
           <div className="top-bar__logo">♛ EvalChess</div>
           <div className="top-bar__mode">
-            {effectiveRoom?.mode === '2v2' ? '2×2' : '1×1'}
+            {effectiveRoom?.mode === '2v2' ? '2 на 2' : '1 на 1'}
           </div>
           <div className="top-bar__control">{effectiveRoom?.timeControl || '10+5'}</div>
+          <div className="top-bar__elo" title={`Сыграно партий: ${eloRecord.games}`}>
+            ELO {eloRecord.elo}
+          </div>
           <VisitorCounter />
         </div>
         <div className="top-bar__actions">
@@ -809,11 +1012,11 @@ function AppInner() {
 
           <button
             className="btn btn--secondary btn--icon"
-            onClick={() => updatePrefs({ theme: prefs.theme === 'dark' ? 'light' : 'dark' })}
-            title={prefs.theme === 'dark' ? 'Светлая тема' : 'Ночная тема'}
-            aria-label={prefs.theme === 'dark' ? 'Светлая тема' : 'Ночная тема'}
+            onClick={cycleTheme}
+            title={THEME_TITLE[prefs.theme]}
+            aria-label={THEME_TITLE[prefs.theme]}
           >
-            {prefs.theme === 'dark' ? '☀️' : '🌙'}
+            {THEME_ICON[prefs.theme]}
           </button>
           <button
             className="btn btn--secondary btn--settings"
@@ -859,6 +1062,7 @@ function AppInner() {
                   onArrowDraw={handleArrowDraw}
                   playerColor={playerColor}
                   lastMove={lastMove}
+                  moveBadge={lastMoveBadge}
                   coordinates={prefs.showCoordinates}
                   animations={prefs.animations}
                 />
@@ -875,6 +1079,9 @@ function AppInner() {
                 {resultText && (
                   <div className="board-overlay-pill board-overlay-pill--result">
                     <strong>{resultText}</strong>
+                    {lastEloDelta !== null && (
+                      <span className="board-overlay-pill__elo">{formatEloDelta(lastEloDelta)}</span>
+                    )}
                     <button
                       className="btn btn--sm btn--primary"
                       onClick={() => handleCreateRoom(effectiveRoom!.mode, effectiveRoom!.timeControl, undefined, prefs.defaultSide)}
@@ -911,14 +1118,25 @@ function AppInner() {
                     <>
                       <div className="waiting-banner__title">Вы не в комнате</div>
                       <div className="waiting-banner__desc">
-                        Создайте новую партию, войдите по коду справа или сыграйте с ботом.
+                        Создайте новую партию, войдите по коду справа или выберите сложность бота.
+                      </div>
+                      <div className="waiting-banner__bots">
+                        {BOT_DIFFICULTY_LIST.map(id => (
+                          <button
+                            key={id}
+                            className={`btn btn--sm ${prefs.botDifficulty === id ? 'btn--primary' : 'btn--secondary'}`}
+                            onClick={() => updatePrefs({ botDifficulty: id })}
+                          >
+                            {BOT_PRESETS[id].label} ({BOT_PRESETS[id].elo})
+                          </button>
+                        ))}
                       </div>
                       <div className="waiting-banner__actions">
                         <button className="btn btn--sm btn--primary" onClick={() => setShowCreateModal(true)}>
                           Создать партию
                         </button>
-                        <button className="btn btn--sm btn--secondary" onClick={handlePlayWithBot}>
-                          Играть с ботом
+                        <button className="btn btn--sm btn--secondary" onClick={() => handlePlayWithBot(prefs.botDifficulty)}>
+                          🤖 Играть с ботом ({BOT_PRESETS[prefs.botDifficulty].label})
                         </button>
                       </div>
                     </>
@@ -930,16 +1148,28 @@ function AppInner() {
                           : '⏳ Ожидаем соперника'}
                       </div>
                       <div className="waiting-banner__desc">
-                        Отправьте ссылку-приглашение другу. Как только он зайдёт,
-                        доска и данные игрока обновятся автоматически.
+                        Отправьте ссылку-приглашение другу или начните партию против бота нужной сложности.
                       </div>
+                      {!is2v2 && (
+                        <div className="waiting-banner__bots">
+                          {BOT_DIFFICULTY_LIST.map(id => (
+                            <button
+                              key={id}
+                              className={`btn btn--sm ${prefs.botDifficulty === id ? 'btn--primary' : 'btn--secondary'}`}
+                              onClick={() => updatePrefs({ botDifficulty: id })}
+                            >
+                              {BOT_PRESETS[id].label} ({BOT_PRESETS[id].elo})
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <div className="waiting-banner__actions">
                         <button className="btn btn--sm btn--primary" onClick={copyInvite}>
                           Скопировать ссылку
                         </button>
                         {!is2v2 && (
-                          <button className="btn btn--sm btn--secondary" onClick={handlePlayWithBot}>
-                            Играть с ботом
+                          <button className="btn btn--sm btn--secondary" onClick={() => handlePlayWithBot(prefs.botDifficulty)}>
+                            🤖 Играть с ботом ({BOT_PRESETS[prefs.botDifficulty].label})
                           </button>
                         )}
                       </div>
@@ -992,11 +1222,7 @@ function AppInner() {
 
                 {rightTab === 'moves' ? (
                   <MovesList
-                    moves={effectiveRoom?.moves.map((m, i) => ({
-                      san: m.san, from: m.from, to: m.to, color: m.color,
-                      playerIndex: i, evaluation: null, bestMove: null,
-                      cpLoss: null, classification: null,
-                    })) || []}
+                    moves={analyzedMoves}
                     activeMoveIndex={reviewIndex}
                     onMoveClick={idx => setReviewIndex(prev => prev === idx ? -1 : idx)}
                   />
@@ -1008,7 +1234,8 @@ function AppInner() {
                   />
                 )}
 
-                <EvalSection eval={evalState} />
+                {/* Eval bar KEPT in live play, best-move hints REMOVED (History only!) */}
+                <EvalSection eval={evalState} showBestMove={false} />
 
                 {effectiveRoom?.mode === '2v2' && activeTeamText && (
                   <div className="team-activity">
@@ -1075,6 +1302,7 @@ function AppInner() {
           onCreate={handleCreateRoom}
           profileName={profile.name || nicknameInput}
           defaultSide={prefs.defaultSide}
+          defaultBotDifficulty={prefs.botDifficulty}
         />
       )}
 
@@ -1086,6 +1314,7 @@ function AppInner() {
           onConnectServer={handleConnectToServer}
           onResetServer={handleResetServer}
           profile={profile}
+          eloRecord={eloRecord}
           onSaveNickname={handleSaveNickname}
           showCoordinates={prefs.showCoordinates}
           onToggleCoordinates={v => updatePrefs({ showCoordinates: v })}
@@ -1095,6 +1324,8 @@ function AppInner() {
           onChangeTheme={t => updatePrefs({ theme: t })}
           defaultSide={prefs.defaultSide}
           onChangeDefaultSide={s => updatePrefs({ defaultSide: s })}
+          botDifficulty={prefs.botDifficulty}
+          onChangeBotDifficulty={d => updatePrefs({ botDifficulty: d })}
         />
       )}
 

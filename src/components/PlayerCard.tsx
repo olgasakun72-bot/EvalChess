@@ -1,4 +1,5 @@
 import type { Player } from '../lib/types';
+import { BOT_PRESETS } from '../lib/elo';
 
 interface PlayerCardProps {
   player: Player | null;
@@ -29,7 +30,7 @@ export default function PlayerCard({
         <div className="player-card__avatar player-card__avatar--waiting">?</div>
         <div className="player-card__info">
           <div className="player-card__name">{waitingText}</div>
-          <div className="player-card__rating">Отправьте ссылку-приглашение другу</div>
+          <div className="player-card__rating">Отправьте ссылку другу или выберите бота</div>
         </div>
         <div className="player-card__timer">{formatTimer(timer)}</div>
       </div>
@@ -38,6 +39,8 @@ export default function PlayerCard({
 
   const sideLabel = player.side === 'w' ? 'Белые' : player.side === 'b' ? 'Чёрные' : 'Без цвета';
   const seatLabel = player.seat > 0 ? ` · ${player.seat + 1}-й ход` : '';
+  const botPreset = player.isBot && player.botDifficulty ? BOT_PRESETS[player.botDifficulty] : null;
+  const eloVal = typeof player.elo === 'number' ? player.elo : botPreset?.elo;
 
   return (
     <div className={`card player-card ${isActive ? 'player-card--active' : ''}`}>
@@ -52,10 +55,15 @@ export default function PlayerCard({
           <span className="player-card__name-text">{player.name}</span>
           {isMe && <span className="player-card__badge player-card__badge--me">Вы</span>}
           {player.isAdmin && <span className="player-card__badge player-card__badge--admin">Админ</span>}
-          {player.isBot && <span className="player-card__badge player-card__badge--bot">Бот</span>}
+          {player.isBot && (
+            <span className="player-card__badge player-card__badge--bot">
+              {botPreset ? `Бот · ${botPreset.label}` : 'Бот'}
+            </span>
+          )}
         </div>
         <div className="player-card__rating">
           {sideLabel}{seatLabel}
+          {typeof eloVal === 'number' && <span className="player-card__elo"> · ELO {eloVal}</span>}
           {!player.connected && !player.isBot && ' · не в сети'}
         </div>
       </div>

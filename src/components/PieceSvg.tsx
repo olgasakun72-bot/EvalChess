@@ -1,6 +1,6 @@
 import {
   PIECE_FILL,
-  PIECE_DETAIL,
+  PIECE_OUTLINE,
   getPieceGeometry,
   getPieceLabel,
 } from '../lib/pieces';
@@ -11,13 +11,17 @@ interface PieceSvgProps {
   className?: string;
 }
 
-/** Renders a borderless inline SVG chess piece with subtle interior details. */
+/**
+ * Renders an inline SVG chess piece with an outer-edge-only outline
+ * and zero internal lines (double-pass silhouette knockout).
+ */
 export default function PieceSvg({ color, type, className }: PieceSvgProps) {
   const geom = getPieceGeometry(color, type);
   if (!geom) return null;
 
   const fill = PIECE_FILL[color as 'w' | 'b'];
-  const detail = PIECE_DETAIL[color as 'w' | 'b'];
+  const outline = PIECE_OUTLINE[color as 'w' | 'b'];
+  const edgeWidth = color === 'w' ? 2.6 : 2.1;
 
   return (
     <svg
@@ -27,9 +31,44 @@ export default function PieceSvg({ color, type, className }: PieceSvgProps) {
       role="img"
       aria-label={getPieceLabel({ color, type } as any)}
     >
+      {/* Pass 1: Outer edge outline behind the entire silhouette */}
       {geom.silhouetteLines.map((d, i) => (
         <path
-          key={`sl${i}`}
+          key={`osl${i}`}
+          d={d}
+          fill="none"
+          stroke={outline}
+          strokeWidth={2.4 + edgeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+      {geom.silhouetteDots.map(([cx, cy, r], i) => (
+        <circle
+          key={`osd${i}`}
+          cx={cx}
+          cy={cy}
+          r={r + edgeWidth / 2}
+          fill={outline}
+          stroke="none"
+        />
+      ))}
+      {geom.body.map((d, i) => (
+        <path
+          key={`ob${i}`}
+          d={d}
+          fill={outline}
+          stroke={outline}
+          strokeWidth={edgeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
+
+      {/* Pass 2: Pure solid interior fill covering all internal seams */}
+      {geom.silhouetteLines.map((d, i) => (
+        <path
+          key={`fsl${i}`}
           d={d}
           fill="none"
           stroke={fill}
@@ -39,24 +78,10 @@ export default function PieceSvg({ color, type, className }: PieceSvgProps) {
         />
       ))}
       {geom.silhouetteDots.map(([cx, cy, r], i) => (
-        <circle key={`sd${i}`} cx={cx} cy={cy} r={r} fill={fill} stroke="none" />
+        <circle key={`fsd${i}`} cx={cx} cy={cy} r={r} fill={fill} stroke="none" />
       ))}
       {geom.body.map((d, i) => (
-        <path key={`b${i}`} d={d} fill={fill} stroke="none" />
-      ))}
-      {geom.detailLines.map((d, i) => (
-        <path
-          key={`dl${i}`}
-          d={d}
-          fill="none"
-          stroke={detail}
-          strokeWidth="1.35"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      ))}
-      {geom.detailDots.map(([cx, cy, r], i) => (
-        <circle key={`dd${i}`} cx={cx} cy={cy} r={r} fill={detail} stroke="none" />
+        <path key={`fb${i}`} d={d} fill={fill} stroke="none" />
       ))}
     </svg>
   );

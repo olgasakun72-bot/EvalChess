@@ -1,4 +1,5 @@
 import type { ArchivedGame } from '../lib/types';
+import { formatEloDelta } from '../lib/elo';
 
 interface ArchiveProps {
   games: ArchivedGame[];
@@ -26,12 +27,13 @@ export default function GameArchive({ games, onGameClick, onCreateRoom }: Archiv
   return (
     <div className="archive-section">
       <div className="archive-section__header">
-        <h2 className="archive-section__title">Мои партии</h2>
+        <h2 className="archive-section__title">История партий</h2>
+        <span className="archive-section__hint">Нажмите на партию — откроется разбор ходов, преимущество и лучший ход</span>
       </div>
       <div className="archive-grid">
         <div className="card archive-list">
           {games.length === 0 && (
-            <div style={{ textAlign: 'center', padding: 32, color: '#9CA3AF' }}>
+            <div className="archive-list__empty">
               Пока нет завершённых партий
             </div>
           )}
@@ -45,11 +47,17 @@ export default function GameArchive({ games, onGameClick, onCreateRoom }: Archiv
                   {resultText(game.result)} — {game.players.join(' vs ')}
                 </div>
                 <div className="archive-item__meta">
-                  <span>{game.mode === '2v2' ? 'Дуэль на четверых' : 'Классика 1×1'}</span>
+                  <span>{game.mode === '2v2' ? 'Дуэль 2×2' : 'Классика 1×1'}</span>
                   <span>{game.date}</span>
+                  <span>{game.moves?.length || 0} полуходов</span>
                 </div>
               </div>
               <div className="archive-item__score">
+                {typeof game.eloDelta === 'number' && (
+                  <div className={`archive-item__elo ${game.eloDelta >= 0 ? 'archive-item__elo--up' : 'archive-item__elo--down'}`}>
+                    {formatEloDelta(game.eloDelta)}
+                  </div>
+                )}
                 {Object.entries(game.accuracy).map(([name, acc]) => (
                   <div key={name} style={{ fontSize: 11 }}>
                     {name}: {acc.toFixed(0)}%

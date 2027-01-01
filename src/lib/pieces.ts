@@ -1,21 +1,17 @@
 import type { Piece, PieceType } from './types';
 
 /**
- * Clean borderless vector geometry for all 12 chess pieces.
- * No outer stroke on either white or black pieces; subtle interior details
- * keep each piece clearly identifiable on both light and dark squares.
+ * Clean outer-edge-only vector geometry for all 12 chess pieces.
+ * Rendered in two passes (outer silhouette stroke behind pure solid fill)
+ * so the outline appears ONLY along the exterior edge with zero internal lines.
  */
 export interface PieceGeometry {
-  /** Main solid silhouette paths (rendered without outer stroke) */
+  /** Main solid silhouette paths */
   body: string[];
-  /** Extra silhouette strokes that extend outside the body (e.g. king cross) */
+  /** Extra silhouette strokes extending outside the body (e.g. king cross) */
   silhouetteLines: string[];
-  /** Extra silhouette circles that extend outside the body (e.g. queen crown orbs) */
+  /** Extra silhouette circles extending outside the body (e.g. queen crown orbs) */
   silhouetteDots: [number, number, number][];
-  /** Subtle interior detail lines (creases, bishop cut, rook grooves) */
-  detailLines: string[];
-  /** Subtle interior detail dots (knight eye & nostril) */
-  detailDots: [number, number, number][];
 }
 
 const geometry: Record<PieceType, PieceGeometry> = {
@@ -26,12 +22,6 @@ const geometry: Record<PieceType, PieceGeometry> = {
     ],
     silhouetteLines: ['M22.5 12.2V5.8M19.5 8.5h6'],
     silhouetteDots: [],
-    detailLines: [
-      'M12.5 30c5.5-2.6 14.5-2.6 20 0',
-      'M12.5 33.5c5.5-2.6 14.5-2.6 20 0',
-      'M12.5 36.8c5.5-2.4 14.5-2.4 20 0',
-    ],
-    detailDots: [],
   },
   q: {
     body: [
@@ -40,8 +30,6 @@ const geometry: Record<PieceType, PieceGeometry> = {
     ],
     silhouetteLines: [],
     silhouetteDots: [[6.2, 12.2, 2.2], [14, 9.2, 2.2], [22.5, 8.2, 2.2], [31, 9.2, 2.2], [38.8, 12.2, 2.2]],
-    detailLines: ['M12 29.8c3.5-1 17.5-1 21 0', 'M12.5 33.5c6-1 14-1 20 0'],
-    detailDots: [],
   },
   r: {
     body: [
@@ -53,8 +41,6 @@ const geometry: Record<PieceType, PieceGeometry> = {
     ],
     silhouetteLines: [],
     silhouetteDots: [],
-    detailLines: ['M14 17h17', 'M13 32h19', 'M11 35.8h23'],
-    detailDots: [],
   },
   b: {
     body: [
@@ -64,8 +50,6 @@ const geometry: Record<PieceType, PieceGeometry> = {
     ],
     silhouetteLines: [],
     silhouetteDots: [],
-    detailLines: ['M18 26h9', 'M16 30h13', 'M22.5 15.5v5', 'M20 18h5'],
-    detailDots: [],
   },
   n: {
     body: [
@@ -74,8 +58,6 @@ const geometry: Record<PieceType, PieceGeometry> = {
     ],
     silhouetteLines: [],
     silhouetteDots: [],
-    detailLines: [],
-    detailDots: [[9.5, 25.5, 1.0], [14.6, 15.8, 1.05]],
   },
   p: {
     body: [
@@ -83,13 +65,11 @@ const geometry: Record<PieceType, PieceGeometry> = {
     ],
     silhouetteLines: [],
     silhouetteDots: [],
-    detailLines: [],
-    detailDots: [],
   },
 };
 
-export const PIECE_FILL = { w: '#FFFFFF', b: '#1E232D' } as const;
-export const PIECE_DETAIL = { w: '#CBD5E1', b: '#525C6E' } as const;
+export const PIECE_FILL = { w: '#FFFFFF', b: '#181C24' } as const;
+export const PIECE_OUTLINE = { w: '#1E232D', b: '#CBD5E1' } as const;
 
 export function getPieceGeometry(color: string, type: string): PieceGeometry | null {
   if (color !== 'w' && color !== 'b') return null;

@@ -1,4 +1,4 @@
-import type { GameMode, RoomState, ServerMove, PieceColor, SidePreference } from './types';
+import type { BotDifficulty, GameMode, RoomState, ServerMove, PieceColor, SidePreference } from './types';
 
 const WS_URL_STORAGE_KEY = 'evalchess_ws_url';
 
@@ -9,7 +9,7 @@ export type WsMessage =
   | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference }
   | { type: 'join_room'; roomId: string; playerId?: string }
   | { type: 'leave_room' }
-  | { type: 'enable_bot' }
+  | { type: 'enable_bot'; difficulty?: BotDifficulty }
   | { type: 'make_move'; from: string; to: string; promotion?: string; byBot?: boolean }
   | { type: 'assign_players'; assignments: { playerId: string; side: PieceColor; seat: number }[] }
   | { type: 'chat_message'; text: string; teamChat: boolean }
