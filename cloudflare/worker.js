@@ -99,6 +99,7 @@ function serializeRoom(room, recipientId = null) {
     timers: room.timers,
     status: roomStatus(room),
     result: room.result,
+    reason: room.reason ?? null,
     botOwnerId: room.botOwnerId ?? null,
     botDifficulty: room.botDifficulty ?? null,
     createdAt: room.createdAt,
@@ -712,6 +713,76 @@ export class EvalChessHub extends DurableObject {
           if (room && me?.side) {
             this.broadcast(room, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
           }
+          break;
+        }
+
+        case 'resign': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me?.side || room.result) break;
+          room.result = me.side === 'w' ? 'black_wins' : 'white_wins';
+          room.reason = 'resign';
+          room.drawOfferFrom = null;
+          this.saveRoom(room);
+          this.broadcast(room, { type: 'game_over', result: room.result, reason: 'resign' });
+          this.broadcastState(room, 'room_state');
+          break;
+        }
+
+        case 'offer_draw': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me?.side || room.result) break;
+          const hasBot = room.players.some(p => p.isBot);
+          if (hasBot) {
+            room.result = 'draw';
+            room.reason = 'agreement';
+            this.saveRoom(room);
+            this.broadcast(room, { type: 'game_over', result: 'draw', reason: 'agreement' });
+            this.broadcastState(room, 'room_state');
+            break;
+          }
+          room.drawOfferFrom = me.side;
+          this.saveRoom(room);
+          this.broadcast(room, { type: 'draw_offered', fromSide: me.side, fromName: me.name });
+          break;
+        }
+
+        case 'respond_draw': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me?.side || room.result || !room.drawOfferFrom || room.drawOfferFrom === me.side) break;
+          room.drawOfferFrom = null;
+          if (msg.accept) {
+            room.result = 'draw';
+            room.reason = 'agreement';
+            this.saveRoom(room);
+            this.broadcast(room, { type: 'game_over', result: 'draw', reason: 'agreement' });
+            this.broadcastState(room, 'room_state');
+          } else {
+            this.saveRoom(room);
+            this.broadcast(room, { type: 'draw_declined', byName: me.name });
+          }
+          break;
+        }
+
+        case 'rematch': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          if (!room) break;
+          const [initial] = getTimeControlSeconds(room.timeControl);
+          room.fen = new Chess().fen();
+          room.moves = [];
+          room.timers = [initial, initial];
+          room.result = null;
+          room.reason = null;
+          room.drawOfferFrom = null;
+          room.lastTickAt = null;
+          for (const p of room.players) {
+            if (p.side === 'w') p.side = 'b';
+            else if (p.side === 'b') p.side = 'w';
+          }
+          this.saveRoom(room);
+          this.broadcastState(room, 'room_state');
           break;
         }
       }

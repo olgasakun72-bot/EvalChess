@@ -1,5 +1,6 @@
 import type { Player } from '../lib/types';
 import { BOT_PRESETS } from '../lib/elo';
+import SvgIcon from './SvgIcon';
 
 interface PlayerCardProps {
   player: Player | null;
@@ -9,6 +10,7 @@ interface PlayerCardProps {
   /** Shown when the seat has no player yet */
   waitingText?: string;
   isMe?: boolean;
+  isThinking?: boolean;
 }
 
 function initials(name: string): string {
@@ -22,7 +24,12 @@ function formatTimer(seconds: number): string {
 }
 
 export default function PlayerCard({
-  player, isActive, timer, waitingText = 'Ожидаем соперника…', isMe = false,
+  player,
+  isActive,
+  timer,
+  waitingText = 'Ожидаем соперника…',
+  isMe = false,
+  isThinking = false,
 }: PlayerCardProps) {
   if (!player) {
     return (
@@ -48,7 +55,7 @@ export default function PlayerCard({
         className="player-card__avatar"
         style={{ background: player.color || '#6B7280' }}
       >
-        {initials(player.name)}
+        {player.isBot ? <SvgIcon name="bot" size={24} /> : initials(player.name)}
       </div>
       <div className="player-card__info">
         <div className="player-card__name">
@@ -64,6 +71,9 @@ export default function PlayerCard({
         <div className="player-card__rating">
           {sideLabel}{seatLabel}
           {typeof eloVal === 'number' && <span className="player-card__elo"> · ELO {eloVal}</span>}
+          {isThinking && (
+            <span className="player-card__thinking"> · обдумывает ход…</span>
+          )}
           {!player.connected && !player.isBot && ' · не в сети'}
         </div>
       </div>

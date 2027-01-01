@@ -14,10 +14,14 @@ export type WsMessage =
   | { type: 'assign_players'; assignments: { playerId: string; side: PieceColor; seat: number }[] }
   | { type: 'chat_message'; text: string; teamChat: boolean }
   | { type: 'draw_arrow'; from: string; to: string; color: string }
-  | { type: 'clear_arrows' };
+  | { type: 'clear_arrows' }
+  | { type: 'resign' }
+  | { type: 'offer_draw' }
+  | { type: 'respond_draw'; accept: boolean }
+  | { type: 'rematch' };
 
 export type WsResponse =
-  | { type: 'profile'; name: string; color: string }
+  | { type: 'profile'; name: string; color: string; elo?: number }
   | ({ type: 'room_created' | 'room_state' | 'player_joined' } & RoomState)
   | { type: 'room_left' }
   | {
@@ -48,6 +52,8 @@ export type WsResponse =
     }
   | { type: 'arrow_drawn'; from: string; to: string; color: string; teamId: number }
   | { type: 'arrows_cleared'; teamId: number }
+  | { type: 'draw_offered'; fromSide: PieceColor; fromName: string }
+  | { type: 'draw_declined'; byName: string }
   | { type: 'game_over'; result: string; reason: string }
   | { type: 'error'; message: string };
 

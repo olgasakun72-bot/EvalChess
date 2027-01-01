@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
+import SvgIcon from './SvgIcon';
 import { getRandomPuzzle, type Puzzle } from '../lib/puzzles';
 
 interface PuzzlesProps {
@@ -85,12 +86,16 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 700 }} onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <h3 className="modal__title">🧩 Шахматные задачи</h3>
+          <h3 className="modal__title">
+            <SvgIcon name="puzzle" size={18} /> Шахматные задачи
+          </h3>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <span style={{ fontSize: 13, color: '#6B7280' }}>
               Решено: <strong style={{ color: '#22C55E' }}>{solvedCount}</strong>
             </span>
-            <button className="modal__close" onClick={onClose}>×</button>
+            <button className="modal__close" onClick={onClose} aria-label="Закрыть">
+              <SvgIcon name="close" size={16} />
+            </button>
           </div>
         </div>
 
@@ -132,9 +137,9 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
                 position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
                 background: 'rgba(239, 68, 68, 0.95)', color: 'white', padding: '12px 24px',
                 borderRadius: 10, fontWeight: 700, fontSize: 16, zIndex: 200,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
+                boxShadow: '0 4px 16px rgba(0,0,0,0.3)', display: 'flex', alignItems: 'center', gap: 8,
               }}>
-                ✗ Неправильно!
+                <SvgIcon name="defeat" size={18} /> Неправильно!
               </div>
             )}
             {solved && (
@@ -142,9 +147,9 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
                 position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
                 background: 'rgba(34, 197, 94, 0.95)', color: 'white', padding: '12px 24px',
                 borderRadius: 10, fontWeight: 700, fontSize: 16, zIndex: 200,
-                boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
+                boxShadow: '0 4px 16px rgba(0,0,0,0.3)', display: 'flex', alignItems: 'center', gap: 8,
               }}>
-                ✓ Решено!
+                <SvgIcon name="check" size={18} /> Решено!
               </div>
             )}
           </div>
@@ -155,7 +160,7 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
               style={{ marginTop: 16 }}
               onClick={() => setShowHint(true)}
             >
-              💡 Подсказка
+              <SvgIcon name="analyze" size={14} /> Подсказка
             </button>
           )}
           {showHint && (
@@ -167,7 +172,7 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
 
         <div className="modal__footer" style={{ justifyContent: 'space-between' }}>
           <button className="btn btn--secondary" onClick={() => loadNewPuzzle(difficulty, currentPuzzle.id)}>
-            🔄 Другая задача
+            <SvgIcon name="flip" size={14} /> Другая задача
           </button>
           <button className="btn btn--primary" onClick={onClose}>
             Выйти
