@@ -208,13 +208,24 @@ function normalizeCode(input) {
   return String(input || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
-function makePlayer(account, { isBot = false } = {}) {
+const BOT_META = {
+  novice: { name: 'Бот · Новичок', elo: 600 },
+  amateur: { name: 'Бот · Любитель', elo: 1100 },
+  club: { name: 'Бот · Клубный', elo: 1600 },
+  master: { name: 'Бот · Мастер', elo: 2100 },
+};
+
+function makePlayer(account, { isBot = false, botDifficulty = 'club' } = {}) {
+  const diff = BOT_META[botDifficulty] ? botDifficulty : 'club';
+  const meta = BOT_META[diff];
   return {
     id: `p${++playerSeq}_${crypto.randomBytes(3).toString('hex')}`,
-    name: isBot ? 'Бот EvalChess' : account.name,
-    color: account.color,
+    name: isBot ? meta.name : account.name,
+    color: isBot ? '#64748B' : account.color,
     isAdmin: false,
     isBot,
+    botDifficulty: isBot ? diff : undefined,
+    elo: isBot ? meta.elo : (typeof account.elo === 'number' ? account.elo : 1200),
     side: null,   // 'w' | 'b' | null
     seat: 0,      // 0 | 1 (2v2 turn order within a side)
     connected: !isBot,
@@ -269,6 +280,8 @@ function publicPlayer(p) {
     seat: p.seat,
     isAdmin: p.isAdmin,
     isBot: p.isBot,
+    botDifficulty: p.botDifficulty,
+    elo: p.elo,
     connected: p.connected,
   };
 }
@@ -308,6 +321,7 @@ function serializeRoom(room, recipientId = null) {
     status: roomStatus(room),
     result: room.result,
     botOwnerId: room.botOwnerId,
+    botDifficulty: room.botDifficulty ?? null,
     createdAt: room.createdAt,
   };
 }
@@ -398,7 +412,7 @@ wss.on('connection', (ws, req) => {
   ws.session = null;
   console.log(`[WS] connected ${ip} as ${account.name}`);
 
-  send(ws, { type: 'profile', name: account.name, color: account.color });
+  send(ws, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
 
   ws.on('message', (data) => {
     let msg;
@@ -415,7 +429,7 @@ wss.on('connection', (ws, req) => {
           account.name = name;
           ipAccounts.set(ip, account);
           saveAccounts();
-          send(ws, { type: 'profile', name: account.name, color: account.color });
+          send(ws, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
           const session = ws.session;
           if (session) {
             const room = rooms.get(session.roomId);
@@ -447,6 +461,7 @@ wss.on('connection', (ws, req) => {
             result: null,
             reason: null,
             botOwnerId: null,
+            botDifficulty: null,
             createdAt: Date.now(),
           };
 
@@ -528,11 +543,13 @@ wss.on('connection', (ws, req) => {
           }
           const me = room.players.find(p => p.id === session.playerId);
           if (!me) break;
-          const bot = makePlayer(account, { isBot: true });
+          const diff = BOT_META[msg.difficulty] ? msg.difficulty : 'club';
+          const bot = makePlayer(account, { isBot: true, botDifficulty: diff });
           bot.side = me.side === 'w' ? 'b' : 'w';
           bot.seat = 0;
           room.players.push(bot);
           room.botOwnerId = me.id;
+          room.botDifficulty = diff;
           broadcastState(room, 'player_joined');
           break;
         }

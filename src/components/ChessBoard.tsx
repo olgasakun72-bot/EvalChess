@@ -1,7 +1,8 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import type { Chess, Square as ChessJsSquare } from 'chess.js';
 import PieceSvg from './PieceSvg';
-import type { Arrow, PieceType } from '../lib/types';
+import { getBadgeColor, getBadgeIcon, getBadgeLabel } from '../lib/evaluation';
+import type { Arrow, MoveClassification, PieceType } from '../lib/types';
 
 interface ChessBoardProps {
   game: Chess;
@@ -12,6 +13,7 @@ interface ChessBoardProps {
   /** Which color is at the bottom of the board */
   playerColor?: 'w' | 'b';
   lastMove?: { from: string; to: string } | null;
+  moveBadge?: { sq: string; classification: MoveClassification } | null;
   coordinates?: boolean;
   animations?: boolean;
 }
@@ -60,7 +62,7 @@ function snapshotPieces(game: Chess): Map<string, { color: 'w' | 'b'; type: Piec
 
 export default function ChessBoard({
   game, onMove, disabled = false, arrows = [], onArrowDraw,
-  playerColor = 'w', lastMove, coordinates = true, animations = true,
+  playerColor = 'w', lastMove, moveBadge, coordinates = true, animations = true,
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
@@ -178,9 +180,13 @@ export default function ChessBoard({
       Date.now() - recentDrag.at < 450
     );
 
-    if (wasDragged) {
-      lastDragMoveRef.current = null;
+    const prevAtFrom = prevPieces.get(lastMove.from);
+    const isGenuineForwardMove = Boolean(prevAtFrom && movedPiece && prevAtFrom.color === movedPiece.color);
+
+    if (wasDragged || !isGenuineForwardMove) {
+      if (wasDragged) lastDragMoveRef.current = null;
       setGlides({});
+      if (!isGenuineForwardMove) setCaptureFx(null);
     } else {
       const fromVis = sqToVisualCoord(lastMove.from);
       const toVis = sqToVisualCoord(lastMove.to);
@@ -442,6 +448,34 @@ export default function ChessBoard({
           );
         })()}
       </svg>
+
+      {/* Circular move-quality badge on the played piece's square */}
+      {moveBadge && moveBadge.classification && (() => {
+        const coord = sqToVisualCoord(moveBadge.sq);
+        const bg = getBadgeColor(moveBadge.classification);
+        const icon = getBadgeIcon(moveBadge.classification);
+        const label = getBadgeLabel(moveBadge.classification);
+        const alignRight = coord.col >= 5;
+        const alignBottom = coord.row === 0;
+        return (
+          <div
+            key={`${moveBadge.sq}-${moveBadge.classification}-${currentFen}`}
+            className={`move-quality-overlay ${alignRight ? 'move-quality-overlay--left' : ''} ${alignBottom ? 'move-quality-overlay--below' : ''}`}
+            style={{
+              left: `${(coord.col + 1) * 12.5}%`,
+              top: `${coord.row * 12.5}%`,
+            }}
+            title={label}
+          >
+            <span className="move-quality-circle" style={{ background: bg }}>
+              {icon}
+            </span>
+            <span className="move-quality-label" style={{ background: bg }}>
+              {label}
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Dragged piece follows cursor */}
       {dragPiece?.active && (() => {

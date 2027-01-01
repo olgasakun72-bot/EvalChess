@@ -2,11 +2,15 @@ export type PieceColor = 'w' | 'b';
 export type SidePreference = 'random' | PieceColor;
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type GameMode = '1v1' | '2v2';
+export type BotDifficulty = 'novice' | 'amateur' | 'club' | 'master';
+export type ThemeMode = 'light' | 'night' | 'black';
+
 export type MoveClassification =
   | 'brilliant'
   | 'great'
+  | 'best'
   | 'good'
-  | 'inaccuracy'
+  | 'foresight'
   | 'mistake'
   | 'blunder'
   | null;
@@ -29,6 +33,8 @@ export interface Player {
   seat: number;
   isAdmin: boolean;
   isBot: boolean;
+  botDifficulty?: BotDifficulty;
+  elo?: number;
   connected: boolean;
 }
 
@@ -46,6 +52,7 @@ export interface RoomState {
   status: 'waiting' | 'playing' | 'finished';
   result: string | null;
   botOwnerId?: string | null;
+  botDifficulty?: BotDifficulty;
   createdAt: number;
 }
 
@@ -65,6 +72,7 @@ export interface MoveRecord {
   playerIndex: number;
   evaluation: number | null;
   bestMove: string | null;
+  bestMoveSan?: string | null;
   cpLoss: number | null;
   classification: MoveClassification;
 }
@@ -97,11 +105,14 @@ export interface ArchivedGame {
   pgn: string;
   moves: MoveRecord[];
   accuracy: Record<string, number>;
+  eloDelta?: number;
+  newElo?: number;
 }
 
 export interface EvalState {
   score: number;
   bestMove: string;
+  bestMoveSan?: string;
   depth: number;
   mate: number | null;
 }

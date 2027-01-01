@@ -13,7 +13,8 @@
     <script>
       try {
         var p = JSON.parse(localStorage.getItem('evalchess_prefs') || '{}');
-        if (p.theme === 'dark') document.documentElement.dataset.theme = 'dark';
+        var t = p.theme === 'dark' ? 'night' : p.theme;
+        if (t === 'night' || t === 'black') document.documentElement.dataset.theme = t;
       } catch (e) {}
     </script>
   </head>

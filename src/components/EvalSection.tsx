@@ -3,22 +3,22 @@ import type { EvalState } from '../lib/types';
 
 interface EvalBarProps {
   eval: EvalState | null;
+  /** Only enabled inside History / ReplayModal — never during live play */
+  showBestMove?: boolean;
 }
 
-export default function EvalSection({ eval: evalState }: EvalBarProps) {
+export default function EvalSection({ eval: evalState, showBestMove = false }: EvalBarProps) {
   if (!evalState) {
     return (
       <div className="eval-section">
         <div className="eval-section__header">
-          <span className="eval-section__label">Оценка позиции</span>
+          <span className="eval-section__label">Преимущество</span>
         </div>
         <div className="eval-bar">
           <div className="eval-bar__white" style={{ width: '50%' }} />
           <div className="eval-bar__mid" />
         </div>
-        <div style={{ fontSize: 13, color: '#6B7280', marginTop: 10 }}>
-          Анализ позиции…
-        </div>
+        <div className="eval-section__pending">Анализ позиции…</div>
       </div>
     );
   }
@@ -50,10 +50,7 @@ export default function EvalSection({ eval: evalState }: EvalBarProps) {
         <span className={`eval-advantage eval-advantage--${advantage}`}>
           {advantageLabel}
         </span>
-        <span
-          className="eval-section__value"
-          style={{ color: advantage === 'black' ? '#1E232D' : advantage === 'white' ? '#16A34A' : '#6B7280' }}
-        >
+        <span className={`eval-section__value eval-section__value--${advantage}`}>
           {formatted}
         </span>
       </div>
@@ -75,10 +72,16 @@ export default function EvalSection({ eval: evalState }: EvalBarProps) {
         <div className="eval-bar__mid" />
       </div>
 
-      <div className="eval-section__best">
-        <span>Лучший ход:</span>
-        <span className="eval-section__best-move">{evalState.bestMove || '—'}</span>
-      </div>
+      {showBestMove && (
+        <div className="eval-section__best">
+          <span>Лучший ход:</span>
+          <span className="eval-section__best-move">
+            {evalState.bestMoveSan
+              ? `${evalState.bestMoveSan} (${evalState.bestMove})`
+              : evalState.bestMove || '—'}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

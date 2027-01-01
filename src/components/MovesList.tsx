@@ -1,5 +1,5 @@
 import type { MoveRecord } from '../lib/types';
-import { getBadgeClass, getBadgeLabel } from '../lib/evaluation';
+import { getBadgeClass, getBadgeColor, getBadgeIcon, getBadgeLabel } from '../lib/evaluation';
 
 interface MovesListProps {
   moves: MoveRecord[];
@@ -8,9 +8,8 @@ interface MovesListProps {
 }
 
 export default function MovesList({ moves, activeMoveIndex, onMoveClick }: MovesListProps) {
-  // Group moves by pairs (white, black)
   const movePairs: { number: number; white?: MoveRecord; black?: MoveRecord; whiteIdx?: number; blackIdx?: number }[] = [];
-  
+
   for (let i = 0; i < moves.length; i++) {
     const pairIndex = Math.floor(i / 2);
     if (!movePairs[pairIndex]) {
@@ -27,16 +26,21 @@ export default function MovesList({ moves, activeMoveIndex, onMoveClick }: Moves
 
   const renderMove = (move: MoveRecord | undefined, idx: number | undefined) => {
     if (!move || idx === undefined) return <div className="moves-panel__move" />;
-    
+
+    const cls = move.classification;
     return (
-      <div 
+      <div
         className={`moves-panel__move ${activeMoveIndex === idx ? 'moves-panel__move--active' : ''}`}
         onClick={() => onMoveClick(idx)}
+        title={cls ? `${move.san} — ${getBadgeLabel(cls)}` : move.san}
       >
         <span className="moves-panel__san">{move.san}</span>
-        {move.classification && (
-          <span className={`moves-panel__badge ${getBadgeClass(move.classification)}`}>
-            {getBadgeLabel(move.classification)}
+        {cls && (
+          <span
+            className={`moves-panel__dot ${getBadgeClass(cls)}`}
+            style={{ background: getBadgeColor(cls) }}
+          >
+            {getBadgeIcon(cls)}
           </span>
         )}
       </div>
@@ -45,15 +49,19 @@ export default function MovesList({ moves, activeMoveIndex, onMoveClick }: Moves
 
   return (
     <div className="moves-panel">
-      <div className="moves-panel__grid">
-        {movePairs.map((pair) => (
-          <div key={pair.number} style={{ display: 'contents' }}>
-            <div className="moves-panel__number">{pair.number}.</div>
-            {renderMove(pair.white, pair.whiteIdx)}
-            {renderMove(pair.black, pair.blackIdx)}
-          </div>
-        ))}
-      </div>
+      {moves.length === 0 ? (
+        <div className="moves-panel__empty">Ходов пока нет</div>
+      ) : (
+        <div className="moves-panel__grid">
+          {movePairs.map((pair) => (
+            <div key={pair.number} style={{ display: 'contents' }}>
+              <div className="moves-panel__number">{pair.number}.</div>
+              {renderMove(pair.white, pair.whiteIdx)}
+              {renderMove(pair.black, pair.blackIdx)}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

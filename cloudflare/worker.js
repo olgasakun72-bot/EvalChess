@@ -62,6 +62,13 @@ function roomStatus(room) {
   return hasW && hasB ? 'playing' : 'waiting';
 }
 
+const BOT_META = {
+  novice: { name: 'Бот · Новичок', elo: 600 },
+  amateur: { name: 'Бот · Любитель', elo: 1100 },
+  club: { name: 'Бот · Клубный', elo: 1600 },
+  master: { name: 'Бот · Мастер', elo: 2100 },
+};
+
 function publicPlayer(p) {
   return {
     id: p.id,
@@ -72,6 +79,8 @@ function publicPlayer(p) {
     seat: p.seat,
     isAdmin: Boolean(p.isAdmin),
     isBot: Boolean(p.isBot),
+    botDifficulty: p.botDifficulty,
+    elo: p.elo,
     connected: Boolean(p.connected),
   };
 }
@@ -91,6 +100,7 @@ function serializeRoom(room, recipientId = null) {
     status: roomStatus(room),
     result: room.result,
     botOwnerId: room.botOwnerId ?? null,
+    botDifficulty: room.botDifficulty ?? null,
     createdAt: room.createdAt,
   };
 }
@@ -361,7 +371,7 @@ export class EvalChessHub extends DurableObject {
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
       this.setAttachment(server, { ip, roomId: null, playerId: null });
-      this.send(server, { type: 'profile', name: account.name, color: account.color });
+      this.send(server, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
 
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -390,7 +400,7 @@ export class EvalChessHub extends DurableObject {
           }
           account.name = name;
           this.updateAccountName(ip, name, account.color);
-          this.send(ws, { type: 'profile', name: account.name, color: account.color });
+          this.send(ws, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
           if (att.roomId && att.playerId) {
             const room = this.rooms.get(att.roomId);
             const me = room?.players.find(p => p.id === att.playerId);
@@ -422,6 +432,7 @@ export class EvalChessHub extends DurableObject {
             result: null,
             reason: null,
             botOwnerId: null,
+            botDifficulty: null,
             lastTickAt: null,
             createdAt: Date.now(),
           };
@@ -430,6 +441,7 @@ export class EvalChessHub extends DurableObject {
             id: `p_${randomBytesHex(5)}`,
             name: account.name,
             color: account.color,
+            elo: account.elo ?? 1200,
             isAdmin: true,
             isBot: false,
             side: 'w',
@@ -486,6 +498,7 @@ export class EvalChessHub extends DurableObject {
             id: `p_${randomBytesHex(5)}`,
             name: account.name,
             color: account.color,
+            elo: account.elo ?? 1200,
             isAdmin: false,
             isBot: false,
             side: null,
@@ -514,18 +527,23 @@ export class EvalChessHub extends DurableObject {
           }
           const me = room.players.find(p => p.id === att.playerId);
           if (!me) break;
+          const diff = BOT_META[msg.difficulty] ? msg.difficulty : 'club';
+          const meta = BOT_META[diff];
           room.players.push({
             id: `bot_${randomBytesHex(4)}`,
-            name: 'Бот EvalChess',
+            name: meta.name,
             color: '#64748B',
             isAdmin: false,
             isBot: true,
+            botDifficulty: diff,
+            elo: meta.elo,
             side: me.side === 'w' ? 'b' : 'w',
             seat: 0,
             connected: true,
             disconnectedAt: null,
           });
           room.botOwnerId = me.id;
+          room.botDifficulty = diff;
           this.saveRoom(room);
           this.broadcastState(room, 'player_joined');
           break;

@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react';
 import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import { evaluatePositionWithBestMove } from '../lib/stockfish';
-import { calculateCpLoss, classifyMove, getBadgeLabel } from '../lib/evaluation';
+import { calculateCpLoss, classifyMove, getBadgeColor, getBadgeLabel } from '../lib/evaluation';
 import type { MoveClassification } from '../lib/types';
 
 interface TrainerProps {
@@ -60,15 +60,7 @@ export default function Trainer({ onClose }: TrainerProps) {
   }, [game]);
 
   function getClassificationColor(cls: MoveClassification): string {
-    switch (cls) {
-      case 'brilliant': return '#0EA5E9';
-      case 'great': return '#22C55E';
-      case 'good': return '#84CC16';
-      case 'inaccuracy': return '#EAB308';
-      case 'mistake': return '#F97316';
-      case 'blunder': return '#EF4444';
-      default: return '#4F46E5';
-    }
+    return getBadgeColor(cls);
   }
 
   function undoMove() {
