@@ -1,7 +1,10 @@
 import { Chess } from 'chess.js';
 import {
   PIECE_VALUES,
+  evaluateCaptureSee,
+  evaluateDestinationHangingLoss,
   evaluatePositionWithBestMove,
+  findMateInOne,
   isPieceEnPrise,
   maxProfitableThreatValue,
 } from './stockfish';
@@ -85,6 +88,17 @@ export const CLASSIFICATION_META: Record<Exclude<MoveClassification, null>, Clas
   },
 };
 
+/**
+ * Expected win probability (0..100%) from centipawns — calibrated to real human chess
+ * (prevents fake blunders when already +8.00 winning or already -9.00 lost!).
+ */
+export function winProbability(cp: number): number {
+  if (cp >= 9500) return 100;
+  if (cp <= -9500) return 0;
+  const clamped = Math.max(-1500, Math.min(1500, cp));
+  return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * clamped)) - 1);
+}
+
 export interface DetailedClassifyInput {
   cpLoss: number;
   playedUci: string;
@@ -94,13 +108,29 @@ export interface DetailedClassifyInput {
   isSacrifice?: boolean;
   /** Castling, prophylaxis, defensive/preparatory quiet move */
   isProphylactic?: boolean;
-  /** Side-perspective eval after the move */
+  /** Side-perspective eval BEFORE the move */
+  evalBeforeSide?: number;
+  /** Side-perspective eval AFTER the move */
   evalAfterSide?: number;
+  /** Direct bad capture (negative SEE) or moved piece left hanging */
+  isHangingPieceMove?: boolean;
+  /** Fair equal trade / normal recapture */
+  isFairTradeOrRecapture?: boolean;
+  /** Sound early opening development / center move without hanging material */
+  isNormalOpeningMove?: boolean;
+  /** Mover delivered checkmate */
+  isCheckmateMove?: boolean;
+  /** Mover missed an immediate Mate-in-1 and failed to keep forced mate */
+  missedMateInOne?: boolean;
 }
 
 /**
- * Rich move classification producing all 6 player-visible badges + Mistake:
+ * Human-calibrated move classification producing all 7 grades:
  * Брильянтовый, Замечательный, Лучший, Хороший, Предусмотрительный (коричневая книжка), Ошибка, Зевок.
+ *
+ * Uses Win-Probability drop + Centipawn Loss + SEE hanging-piece / mate checks so:
+ *  - Real human opening moves, equal trades, recaptures, and simplifying wins are graded fairly
+ *  - True blunders (hanging pieces, losing captures, allowing mate, missing mate-in-1) are caught reliably
  */
 export function classifyDetailedMove(input: DetailedClassifyInput): MoveClassification {
   const {
@@ -110,47 +140,109 @@ export function classifyDetailedMove(input: DetailedClassifyInput): MoveClassifi
     bestGapCp = null,
     isSacrifice = false,
     isProphylactic = false,
+    evalBeforeSide,
     evalAfterSide = 0,
+    isHangingPieceMove = false,
+    isFairTradeOrRecapture = false,
+    isNormalOpeningMove = false,
+    isCheckmateMove = false,
+    missedMateInOne = false,
   } = input;
 
+  if (isCheckmateMove) {
+    return isSacrifice ? 'brilliant' : 'best';
+  }
+
   const matchesBest = Boolean(bestUci && playedUci === bestUci);
+  const sideBefore = typeof evalBeforeSide === 'number' ? evalBeforeSide : evalAfterSide + cpLoss;
+  const sideAfter = evalAfterSide;
 
-  // Blunder (Зевок): huge centipawn drop
-  if (cpLoss >= 200) return 'blunder';
+  const wpBefore = winProbability(sideBefore);
+  const wpAfter = winProbability(sideAfter);
+  const wpLoss = Math.max(0, wpBefore - wpAfter);
+  const wpGap = bestGapCp !== null
+    ? Math.max(0, wpBefore - winProbability(sideBefore - bestGapCp))
+    : null;
 
-  // Mistake (Ошибка): moderate error
-  if (cpLoss >= 115) return 'mistake';
+  // Did mover walk into a brand-new forced checkmate?
+  const allowedNewMate = sideAfter <= -9500 && sideBefore > -9500;
+  if (allowedNewMate) return 'blunder';
 
-  // Brilliant (Брильянтовый): tactical sacrifice of a piece that wins a more valuable target or decisive advantage
-  if (isSacrifice && cpLoss <= 30 && evalAfterSide >= -30) {
+  // Did mover miss an immediate Mate-in-1 and fail to keep a forced mate?
+  if (missedMateInOne && sideAfter < 9500) {
+    return 'blunder';
+  }
+
+  // Already completely won (+5.5 -> still +4.2+) or already completely lost (-6.5 or worse)
+  const isAlreadyCompletelyWon = sideBefore >= 550 && sideAfter >= 420;
+  const isAlreadyCompletelyLost = sideBefore <= -650 && !allowedNewMate;
+
+  // --- BLUNDER (Зевок) ---
+  if (!isAlreadyCompletelyWon && !isAlreadyCompletelyLost) {
+    const threwWinningIntoLost = sideBefore >= 200 && sideAfter <= -150;
+    const directHangingBlunder = isHangingPieceMove && cpLoss >= 165 && wpLoss >= 10;
+    const severeWinCollapse = wpLoss >= 19 && cpLoss >= 200;
+    const hugeMaterialDrop = cpLoss >= 270 && wpLoss >= 14;
+
+    if (threwWinningIntoLost || directHangingBlunder || severeWinCollapse || hugeMaterialDrop) {
+      return 'blunder';
+    }
+  }
+
+  // --- MISTAKE (Ошибка) ---
+  if (!isAlreadyCompletelyWon && !isAlreadyCompletelyLost) {
+    const clearWinDrop = wpLoss >= 10 && cpLoss >= 115;
+    const hangingSlip = isHangingPieceMove && cpLoss >= 105 && wpLoss >= 7;
+    const materialSlip = cpLoss >= 165 && wpLoss >= 8 && !(isNormalOpeningMove && cpLoss < 185);
+
+    if (clearWinDrop || hangingSlip || materialSlip) {
+      return 'mistake';
+    }
+  }
+
+  // --- BRILLIANT (Брильянтовый) ---
+  if (
+    isSacrifice &&
+    !isAlreadyCompletelyWon &&
+    cpLoss <= 30 &&
+    wpLoss <= 2.5 &&
+    sideAfter >= -40
+  ) {
     return 'brilliant';
   }
 
-  // Great (Замечательный): unique winning/saving tactical move clearly ahead of alternatives
+  // --- GREAT (Замечательный) ---
   if (
+    !isNormalOpeningMove &&
     (matchesBest || cpLoss <= 18) &&
     bestGapCp !== null &&
-    (isProphylactic ? bestGapCp >= 260 : bestGapCp >= 130)
+    (isProphylactic ? bestGapCp >= 260 : bestGapCp >= 145) &&
+    (wpGap === null || wpGap >= 9)
   ) {
     return 'great';
   }
 
-  // Foresight (Предусмотрительный — коричневая книжка): castling or quiet preparatory/defensive move
-  if (isProphylactic && cpLoss <= 75) {
+  // --- FORESIGHT (Предусмотрительный — коричневая книжка) ---
+  if (isProphylactic && cpLoss <= 85 && wpLoss < 9) {
     return 'foresight';
   }
 
-  // Best (Лучший): matches engine #1 or essentially identical
-  if (matchesBest || cpLoss <= 15) {
+  // --- BEST (Лучший) ---
+  if (matchesBest || (cpLoss <= 18 && wpLoss <= 2) || (isAlreadyCompletelyWon && cpLoss <= 55)) {
     return 'best';
   }
 
-  // Good (Хороший): solid accurate move
-  if (cpLoss <= 55) {
+  // --- GOOD (Хороший) ---
+  if (
+    (cpLoss <= 70 && wpLoss < 7.5) ||
+    (isNormalOpeningMove && cpLoss <= 105 && wpLoss < 9) ||
+    (isFairTradeOrRecapture && cpLoss <= 95 && wpLoss < 9) ||
+    isAlreadyCompletelyWon
+  ) {
     return 'good';
   }
 
-  // Subtle / preparatory move (56–114 cp)
+  // --- Subtle / practical preparatory move (doesn't cross into Mistake) ---
   return 'foresight';
 }
 
@@ -215,9 +307,15 @@ export function formatEval(cp: number, mate: number | null = null): string {
   return `${sign}${pawns.toFixed(2)}`;
 }
 
+const OPENING_PAWN_TARGETS = new Set([
+  'e4', 'd4', 'c4', 'e3', 'd3', 'c3', 'g3', 'b3',
+  'e5', 'd5', 'c5', 'e6', 'd6', 'c6', 'g6', 'b6',
+]);
+
 /**
  * Evaluate a single transition from fenBefore -> move -> fenAfter and classify it.
- * Strictly legal moves + full piece-value trade/sacrifice calculation!
+ * Accounts for real human chess: opening development, fair trades/recaptures,
+ * castling/prophylaxis, hanging pieces, losing captures, sacrifices, and missed mates!
  */
 export function evaluatePlayedMove(
   fenBefore: string,
@@ -235,7 +333,9 @@ export function evaluatePlayedMove(
   const afterGame = new Chess(fenBefore);
   const side = afterGame.turn();
   const sign = side === 'w' ? 1 : -1;
+  const fullMoveNum = Number(fenBefore.split(' ')[5]) || 1;
 
+  const mateInOneUci = findMateInOne(fenBefore);
   const mv = afterGame.move({ from, to, promotion: promotion || 'q' });
   if (!mv) {
     const evalBefore = evaluatePositionWithBestMove(fenBefore, 2);
@@ -250,39 +350,70 @@ export function evaluatePlayedMove(
   }
 
   const playedUci = mv.from + mv.to + (mv.promotion || '');
-  // Single same-depth root evaluation: compares bestMove & playedMove cleanly with ZERO horizon artifact
+  const isCheckmateMove = afterGame.isCheckmate();
+
+  // Single fair same-depth evaluation comparing bestMove & playedMove cleanly
   const evalBefore = evaluatePositionWithBestMove(fenBefore, 2, playedUci);
-  const playedWhiteScore = typeof evalBefore.playedScore === 'number' ? evalBefore.playedScore : evalBefore.score;
+  const playedWhiteScore = isCheckmateMove
+    ? sign * 10000
+    : (typeof evalBefore.playedScore === 'number' ? evalBefore.playedScore : evalBefore.score);
 
   const sideBefore = sign * evalBefore.score;
   const sideAfter = sign * playedWhiteScore;
-  const cpLoss = calculateCpLoss(sideBefore, sideAfter);
+  const cpLoss = isCheckmateMove ? 0 : calculateCpLoss(sideBefore, sideAfter);
 
   const bestGapCp = evalBefore.secondBestScore !== null
     ? Math.max(0, sign * (evalBefore.score - evalBefore.secondBestScore))
     : null;
 
-  // Piece-value sacrifice detection:
-  // Leaving a piece en prise (or offering a lower-value piece) while gaining/threatening
-  // a significantly higher-value piece or decisive attack!
+  // Exact SEE checks on capture AND destination square after the move!
+  const captureSee = mv.captured
+    ? evaluateCaptureSee(fenBefore, mv.from, mv.to, mv.promotion)
+    : 0;
+  const destHangingLoss = !isCheckmateMove
+    ? evaluateDestinationHangingLoss(afterGame, mv.to)
+    : 0;
+
+  const isHangingPieceMove =
+    (Boolean(mv.captured) && captureSee <= -150) ||
+    (!mv.captured && destHangingLoss >= 200);
+
+  const isFairTradeOrRecapture = Boolean(mv.captured) && captureSee >= -30;
+
+  // Sound human opening development (moves 1–6) without hanging a piece
+  const isCastle = mv.flags.includes('k') || mv.flags.includes('q');
+  const isMinorDeveloping =
+    (mv.piece === 'n' || mv.piece === 'b') &&
+    ((side === 'w' && mv.from[1] === '1') || (side === 'b' && mv.from[1] === '8'));
+  const isCenterPawn = mv.piece === 'p' && OPENING_PAWN_TARGETS.has(mv.to);
+  const isNormalOpeningMove =
+    fullMoveNum <= 6 &&
+    !isHangingPieceMove &&
+    (isMinorDeveloping || isCenterPawn || isCastle);
+
+  // Piece-value sacrifice detection (for Brilliant `!!`)
   const movedVal = PIECE_VALUES[mv.piece] || 0;
   const capturedVal = mv.captured ? (PIECE_VALUES[mv.captured] || 0) : 0;
   const targetStatus = isPieceEnPrise(afterGame, mv.to);
   const profitableThreat = maxProfitableThreatValue(afterGame, side);
   const givesMaterialToWinMore =
-    movedVal >= 100 &&
+    movedVal >= 300 &&
     movedVal > capturedVal &&
-    targetStatus.attacked &&
-    (!targetStatus.defended || targetStatus.cheapestAttacker < movedVal) &&
-    (sideAfter >= sideBefore - 30 || profitableThreat > movedVal);
-  const isSacrifice = givesMaterialToWinMore && (movedVal >= 300 || profitableThreat >= 450);
+    (destHangingLoss >= 220 || (targetStatus.attacked && (!targetStatus.defended || targetStatus.cheapestAttacker < movedVal))) &&
+    (sideAfter >= sideBefore - 30 || profitableThreat > movedVal || isCheckmateMove);
+  const isSacrifice = givesMaterialToWinMore;
 
-  // Detect prophylactic / preparatory move: castling or quiet king/pawn safety/defense move
-  const isCastle = mv.flags.includes('k') || mv.flags.includes('q');
+  // Prophylactic / preparatory move: castling, luft/edge prevention (h3/a3/h6/a6), or safe piece retreat
+  const beforeGame = new Chess(fenBefore);
+  const wasAttackedBefore = evaluateDestinationHangingLoss(beforeGame, mv.from) >= 150;
+  const isSafeRetreat = !mv.captured && wasAttackedBefore && destHangingLoss === 0;
   const isQuietProphylaxis =
     !mv.captured &&
     !mv.san.includes('+') &&
-    (isCastle || (mv.piece === 'p' && (mv.to === 'h3' || mv.to === 'a3' || mv.to === 'h6' || mv.to === 'a6')));
+    !isHangingPieceMove &&
+    (isCastle || isSafeRetreat || (mv.piece === 'p' && (mv.to === 'h3' || mv.to === 'a3' || mv.to === 'h6' || mv.to === 'a6')));
+
+  const missedMateInOne = Boolean(mateInOneUci && !isCheckmateMove);
 
   const classification = classifyDetailedMove({
     cpLoss,
@@ -291,14 +422,22 @@ export function evaluatePlayedMove(
     bestGapCp,
     isSacrifice,
     isProphylactic: isQuietProphylaxis,
+    evalBeforeSide: sideBefore,
     evalAfterSide: sideAfter,
+    isHangingPieceMove,
+    isFairTradeOrRecapture,
+    isNormalOpeningMove,
+    isCheckmateMove,
+    missedMateInOne,
   });
 
-  const mateAfter = Math.abs(playedWhiteScore) >= 9800
-    ? (playedWhiteScore >= 0
-      ? Math.max(1, Math.ceil((10000 - Math.abs(playedWhiteScore)) / 2))
-      : -Math.max(1, Math.ceil((10000 - Math.abs(playedWhiteScore)) / 2)))
-    : null;
+  const mateAfter = isCheckmateMove
+    ? 0
+    : Math.abs(playedWhiteScore) >= 9800
+      ? (playedWhiteScore >= 0
+        ? Math.max(1, Math.ceil((10000 - Math.abs(playedWhiteScore)) / 2))
+        : -Math.max(1, Math.ceil((10000 - Math.abs(playedWhiteScore)) / 2)))
+      : null;
 
   return {
     classification,

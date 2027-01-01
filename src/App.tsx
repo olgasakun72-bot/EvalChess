@@ -1283,6 +1283,47 @@ function AppInner() {
     !effectiveRoom.result,
   );
 
+  // Trigger beautiful start-of-game animation whenever a fresh game starts (bot, online join, or rematch)
+  const [gameIntroKey, setGameIntroKey] = useState<string | null>(null);
+  const introSeqRef = useRef(0);
+  const wasFreshPlayingRef = useRef(false);
+  const lastIntroRoomSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    const isFreshPlaying = Boolean(
+      effectiveRoom &&
+      effectiveRoom.status === 'playing' &&
+      !effectiveRoom.result &&
+      effectiveRoom.moves.length === 0,
+    );
+    if (!isFreshPlaying || !effectiveRoom) {
+      wasFreshPlayingRef.current = false;
+      return;
+    }
+    const sig = `${effectiveRoom.roomId}:${effectiveRoom.players.map(p => `${p.id}:${p.side}`).sort().join('|')}`;
+    if (!wasFreshPlayingRef.current || lastIntroRoomSigRef.current !== sig) {
+      wasFreshPlayingRef.current = true;
+      lastIntroRoomSigRef.current = sig;
+      introSeqRef.current += 1;
+      setGameIntroKey(`${sig}#${introSeqRef.current}`);
+    }
+  }, [effectiveRoom?.roomId, effectiveRoom?.status, effectiveRoom?.result, effectiveRoom?.moves.length, effectiveRoom?.players]);
+
+  const introBanner = useMemo(() => {
+    if (!effectiveRoom || effectiveRoom.status !== 'playing') return null;
+    const whitePlayers = effectiveRoom.players.filter(p => p.side === 'w');
+    const blackPlayers = effectiveRoom.players.filter(p => p.side === 'b');
+    const wPrimary = whitePlayers[0];
+    const bPrimary = blackPlayers[0];
+    return {
+      whiteName: whitePlayers.map(p => p.name).join(' & ') || 'Белые',
+      blackName: blackPlayers.map(p => p.name).join(' & ') || 'Чёрные',
+      whiteElo: wPrimary ? (wPrimary.id === effectiveRoom.myPlayerId ? eloRecord.elo : wPrimary.elo) : undefined,
+      blackElo: bPrimary ? (bPrimary.id === effectiveRoom.myPlayerId ? eloRecord.elo : bPrimary.elo) : undefined,
+      timeControl: effectiveRoom.timeControl,
+      mySide,
+    };
+  }, [effectiveRoom, eloRecord.elo, mySide]);
+
   const waitingMode = !effectiveRoom || effectiveRoom.status === 'waiting';
   const activeTeamText = activePlayer && is2v2
     ? effectiveRoom.players.filter(p => p.side === activePlayer.side).map(p => p.name).join(' и ')
@@ -1438,6 +1479,8 @@ function AppInner() {
                   animations={prefs.animations}
                   allowCalcMode={Boolean(effectiveRoom && reviewIndex === -1)}
                   onPreviewFenChange={setCalcPreviewFen}
+                  introKey={gameIntroKey}
+                  introBanner={introBanner}
                 />
 
                 {reviewIndex >= 0 && (
