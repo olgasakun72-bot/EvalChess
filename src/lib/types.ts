@@ -18,7 +18,7 @@ export interface Piece {
 export interface Player {
   id: string;
   name: string;
-  /** Deterministic avatar color derived from the player's IP */
+  /** CSS color or team color identifier */
   color: string;
   /** Chess side this player is playing; null when unassigned */
   side: PieceColor | null;
@@ -29,6 +29,7 @@ export interface Player {
   isAdmin: boolean;
   isBot: boolean;
   connected: boolean;
+  rating?: number;
 }
 
 export interface RoomState {

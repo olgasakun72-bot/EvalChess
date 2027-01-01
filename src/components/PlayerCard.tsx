@@ -1,63 +1,42 @@
 import type { Player } from '../lib/types';
+import CapturedPieces from './CapturedPieces';
 
 interface PlayerCardProps {
-  player: Player | null;
+  player: Player;
   isActive: boolean;
   timer: number;
   position: 'top' | 'bottom';
-  /** Shown when the seat has no player yet */
-  waitingText?: string;
-  isMe?: boolean;
-}
-
-function initials(name: string): string {
-  return name.split(/\s+/).filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase() || '?';
+  captured?: string[];
 }
 
 function formatTimer(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${minutes}:${secs.toString().padStart(2, '0')}`;
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export default function PlayerCard({
-  player, isActive, timer, waitingText = 'Ожидаем соперника…', isMe = false,
-}: PlayerCardProps) {
-  if (!player) {
-    return (
-      <div className="card player-card player-card--waiting">
-        <div className="player-card__avatar player-card__avatar--waiting">?</div>
-        <div className="player-card__info">
-          <div className="player-card__name">{waitingText}</div>
-          <div className="player-card__rating">Отправьте ссылку-приглашение другу</div>
-        </div>
-        <div className="player-card__timer">{formatTimer(timer)}</div>
-      </div>
-    );
-  }
-
-  const sideLabel = player.side === 'w' ? 'Белые' : player.side === 'b' ? 'Чёрные' : 'Без цвета';
-  const seatLabel = player.seat > 0 ? ` · ${player.seat + 1}-й ход` : '';
+export default function PlayerCard({ player, isActive, timer, position, captured = [] }: PlayerCardProps) {
+  const initials = player.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
+  const isBlue = player.color === 'blue';
 
   return (
-    <div className={`card player-card ${isActive ? 'player-card--active' : ''}`}>
+    <div className={`card player-card ${isActive ? 'player-card--active' : ''} ${position === 'bottom' ? 'player-card--bottom' : ''}`}>
       <div
-        className="player-card__avatar"
-        style={{ background: player.color || '#6B7280' }}
+        className={`player-card__avatar ${isBlue ? 'player-card__avatar--blue' : 'player-card__avatar--orange'}`}
       >
-        {initials(player.name)}
+        {initials}
       </div>
       <div className="player-card__info">
         <div className="player-card__name">
-          <span className="player-card__name-text">{player.name}</span>
-          {isMe && <span className="player-card__badge player-card__badge--me">Вы</span>}
-          {player.isAdmin && <span className="player-card__badge player-card__badge--admin">Админ</span>}
-          {player.isBot && <span className="player-card__badge player-card__badge--bot">Бот</span>}
+          <span>{player.name}</span>
+          <span className={`player-card__badge ${isBlue ? 'player-card__badge--blue' : 'player-card__badge--orange'}`}>
+            {isBlue ? 'Синие' : 'Оранжевые'}
+          </span>
         </div>
-        <div className="player-card__rating">
-          {sideLabel}{seatLabel}
-          {!player.connected && !player.isBot && ' · не в сети'}
-        </div>
+        <div className="player-card__rating">Рейтинг: {player.rating}</div>
+        {captured.length > 0 && (
+          <CapturedPieces pieces={captured} />
+        )}
       </div>
       <div className={`player-card__timer ${isActive ? 'player-card__timer--active' : ''}`}>
         {formatTimer(timer)}

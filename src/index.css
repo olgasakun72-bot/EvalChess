@@ -295,7 +295,127 @@ body {
   box-sizing: border-box;
   pointer-events: none;
 }
-.square--check { background: radial-gradient(circle, rgba(239,68,68,0.7) 0%, transparent 70%) !important; }
+.square--check { 
+  background: radial-gradient(circle, rgba(239,68,68,0.7) 0%, transparent 70%) !important; 
+  animation: check-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes check-pulse {
+  0%, 100% { background: radial-gradient(circle, rgba(239,68,68,0.6) 0%, transparent 70%) !important; }
+  50% { background: radial-gradient(circle, rgba(239,68,68,0.9) 0%, transparent 70%) !important; }
+}
+
+/* Smooth piece slide animation */
+.square__piece {
+  transition: transform 0.16s ease-out, opacity 0.12s ease-out;
+  will-change: transform;
+}
+
+.square__piece--moving {
+  z-index: 50;
+}
+
+.square__piece--captured {
+  opacity: 0;
+  transform: scale(0.3);
+  transition: opacity 0.12s ease-out, transform 0.12s ease-out;
+}
+
+/* Eval bar smooth transition */
+.eval-bar__fill {
+  transition: width 0.5s ease-out;
+}
+
+/* Badge animations */
+.moves-panel__badge {
+  animation: badge-pop 0.2s ease-out;
+}
+
+@keyframes badge-pop {
+  0% { transform: scale(0.95); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Button hover & press effects */
+.btn {
+  transition: all 0.15s ease-out;
+  position: relative;
+  overflow: hidden;
+}
+
+.btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.btn:active {
+  transform: scale(0.96);
+  box-shadow: none;
+}
+
+/* Puzzle feedback */
+.puzzle-feedback {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 12px 24px;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 16px;
+  z-index: 200;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  animation: badge-pop 0.2s ease-out;
+}
+
+.puzzle-feedback--wrong {
+  background: rgba(239, 68, 68, 0.95);
+  color: white;
+}
+
+.puzzle-feedback--correct {
+  background: rgba(34, 197, 94, 0.95);
+  color: white;
+}
+
+/* Modal scale animation */
+.modal {
+  animation: modal-in 0.2s ease-out;
+}
+
+@keyframes modal-in {
+  0% { transform: scale(0.95); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Player card timer transition */
+.player-card__timer {
+  transition: all 0.3s ease-out;
+}
+
+/* Archive item hover */
+.archive-item {
+  transition: background 0.15s ease-out, transform 0.1s ease-out;
+}
+
+.archive-item:hover {
+  transform: translateX(2px);
+}
+
+/* Copy toast notification */
+.copy-toast {
+  animation: toast-in 0.2s ease-out, toast-out 0.2s ease-out 1.8s forwards;
+}
+
+@keyframes toast-in {
+  0% { transform: translateY(10px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes toast-out {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
 .square--last-move { background: rgba(255, 235, 59, 0.4) !important; }
 .square--drag-over { background: rgba(79, 70, 229, 0.3) !important; }
 

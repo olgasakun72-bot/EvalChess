@@ -2,88 +2,63 @@ import { useState, useCallback } from 'react';
 import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import { evaluatePositionWithBestMove } from '../lib/stockfish';
-import { calculateCpLoss, classifyMove, getBadgeLabel } from '../lib/evaluation';
-import type { MoveClassification } from '../lib/types';
+import { formatEval } from '../lib/evaluation';
+import { playMove, playClick } from '../lib/sounds';
 
 interface TrainerProps {
   onClose: () => void;
 }
 
-interface TrainerMove {
-  san: string;
-  eval: number;
-  cpLoss: number;
-  classification: MoveClassification;
-  from: string;
-  to: string;
-  promotion?: string;
-}
+type TrainerMode = 'free' | 'mistakes';
 
 export default function Trainer({ onClose }: TrainerProps) {
-  const [game, setGame] = useState(() => new Chess());
-  const [moveHistory, setMoveHistory] = useState<TrainerMove[]>([]);
+  const [mode, setMode] = useState<TrainerMode>('free');
+  const [game, setGame] = useState(new Chess());
+  const [moveHistory, setMoveHistory] = useState<{ san: string; eval: number; from: string; to: string; cpLoss?: number }[]>([]);
   const [showBestMove, setShowBestMove] = useState(false);
   const [currentEval, setCurrentEval] = useState<number>(0.25);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
   const [bestMoveHint, setBestMoveHint] = useState<string>('');
+  const [lastMistakeIdx, setLastMistakeIdx] = useState(-1);
+  const [mistakes, setMistakes] = useState<number[]>([]);
 
   const handleMove = useCallback((from: string, to: string, promotion?: string) => {
-    const evalBefore = evaluatePositionWithBestMove(game.fen()).score;
     const gameCopy = new Chess(game.fen());
-    let move;
-    try {
-      move = gameCopy.move({ from, to, promotion: promotion || 'q' });
-    } catch {
-      return;
-    }
+    const move = gameCopy.move({ from, to, promotion: promotion as any || 'q' });
     if (!move) return;
 
-    const evalAfter = evaluatePositionWithBestMove(gameCopy.fen()).score;
-    const sign = move.color === 'w' ? 1 : -1;
-    const cpLoss = calculateCpLoss(sign * evalBefore, sign * evalAfter);
-    const classification = classifyMove(cpLoss);
-    const newEval = evalAfter / 100;
+    playMove();
+    const prevEval = mode === 'free' ? currentEval : (moveHistory.length > 0 ? moveHistory[moveHistory.length - 1].eval : 0.25);
+    const evalResult = evaluatePositionWithBestMove(gameCopy.fen());
+    const newEval = evalResult.score / 100;
 
-    setMoveHistory(prev => [...prev, {
-      san: move.san,
-      eval: newEval,
-      cpLoss,
-      classification,
-      from,
-      to,
-      promotion: move.promotion,
-    }]);
+    const cpLoss = Math.abs((prevEval * 100) - newEval * 100);
+    const moveRecord = { san: move.san, eval: newEval, from, to, cpLoss };
+
+    setMoveHistory(prev => [...prev, moveRecord]);
     setGame(gameCopy);
     setCurrentEval(newEval);
     setShowBestMove(false);
     setBestMoveHint('');
-  }, [game]);
 
-  function getClassificationColor(cls: MoveClassification): string {
-    switch (cls) {
-      case 'brilliant': return '#0EA5E9';
-      case 'great': return '#22C55E';
-      case 'good': return '#84CC16';
-      case 'inaccuracy': return '#EAB308';
-      case 'mistake': return '#F97316';
-      case 'blunder': return '#EF4444';
-      default: return '#4F46E5';
+    if (mode === 'mistakes') {
+      if (cpLoss > 200) {
+        setMistakes(prev => [...prev, moveHistory.length]);
+      }
     }
-  }
+  }, [game, currentEval, moveHistory, mode]);
 
   function undoMove() {
     if (moveHistory.length === 0) return;
     const newHistory = moveHistory.slice(0, -1);
     setMoveHistory(newHistory);
-
     const replayGame = new Chess();
     for (const m of newHistory) {
-      replayGame.move({ from: m.from, to: m.to, promotion: m.promotion || 'q' });
+      replayGame.move({ from: m.from, to: m.to });
     }
     setGame(replayGame);
-    setCurrentEval(newHistory.length > 0 ? newHistory[newHistory.length - 1].eval : 0.25);
-    setShowBestMove(false);
-    setBestMoveHint('');
+    const lastEval = newHistory.length > 0 ? newHistory[newHistory.length - 1].eval : 0.25;
+    setCurrentEval(lastEval);
   }
 
   function resetGame() {
@@ -92,78 +67,97 @@ export default function Trainer({ onClose }: TrainerProps) {
     setCurrentEval(0.25);
     setShowBestMove(false);
     setBestMoveHint('');
+    setLastMistakeIdx(-1);
+    setMistakes([]);
   }
 
   function showBestMoveHint() {
     const evalResult = evaluatePositionWithBestMove(game.fen());
-    if (!evalResult.bestMove) {
-      setBestMoveHint('Нет ходов');
-    } else {
-      let label = evalResult.bestMove;
-      try {
-        const tmp = new Chess(game.fen());
-        const mv = tmp.move({
-          from: evalResult.bestMove.slice(0, 2),
-          to: evalResult.bestMove.slice(2, 4),
-          promotion: evalResult.bestMove[4] || undefined,
-        });
-        if (mv) label = `${mv.san} (${evalResult.bestMove})`;
-      } catch { /* fallback to UCI */ }
-      setBestMoveHint(label);
-    }
+    setBestMoveHint(evalResult.bestMove || 'Нет хода');
     setShowBestMove(true);
   }
 
-  const lastEntry = moveHistory.length > 0 ? moveHistory[moveHistory.length - 1] : null;
-  const lastColor = getClassificationColor(lastEntry?.classification ?? null);
+  function goToMistake(idx: number) {
+    if (idx < 0 || idx >= moveHistory.length) return;
+    const replayGame = new Chess();
+    for (let i = 0; i < idx; i++) {
+      const m = moveHistory[i];
+      replayGame.move({ from: m.from, to: m.to });
+    }
+    setGame(replayGame);
+    setLastMistakeIdx(idx);
+    setCurrentEval(moveHistory[idx].eval);
+  }
+
+  function getEvalColor(v: number): string {
+    const a = Math.abs(v);
+    if (a < 0.3) return '#22C55E';
+    if (a < 0.7) return '#84CC16';
+    if (a < 1.5) return '#EAB308';
+    if (a < 2.5) return '#F97316';
+    return '#EF4444';
+  }
+
+  function getEvalLabel(v: number): string {
+    const a = Math.abs(v);
+    if (a < 0.3) return 'Отлично';
+    if (a < 0.7) return 'Хорошо';
+    if (a < 1.5) return 'Неточность';
+    if (a < 2.5) return 'Ошибка';
+    return 'Зевок';
+  }
 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 900 }} onClick={e => e.stopPropagation()}>
         <div className="modal__header">
           <h3 className="modal__title">🎓 Режим тренера</h3>
-          <button className="modal__close" onClick={onClose}>×</button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className={`btn btn--sm ${mode === 'free' ? 'btn--primary' : 'btn--secondary'}`} onClick={() => { setMode('free'); resetGame(); }}>
+              ♟ Свободная игра
+            </button>
+            <button className={`btn btn--sm ${mode === 'mistakes' ? 'btn--primary' : 'btn--secondary'}`} onClick={() => { setMode('mistakes'); resetGame(); }}>
+              🎯 Работа над ошибками
+            </button>
+            <button className="modal__close" onClick={onClose}>×</button>
+          </div>
         </div>
 
-        <div className="modal__body trainer-layout">
+        <div className="modal__body" style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 20 }}>
           <div>
             <ChessBoard
               game={game}
               onMove={handleMove}
               playerColor={playerColor}
-              lastMove={lastEntry ? { from: lastEntry.from, to: lastEntry.to } : null}
+              lastMove={moveHistory.length > 0 ? { from: moveHistory[moveHistory.length - 1].from, to: moveHistory[moveHistory.length - 1].to } : null}
             />
-
             <div style={{ marginTop: 12, display: 'flex', gap: 8, justifyContent: 'center' }}>
-              <button
-                className={`btn btn--sm ${playerColor === 'w' ? 'btn--primary' : 'btn--secondary'}`}
-                onClick={() => { setPlayerColor('w'); resetGame(); }}
-              >
-                ♔ Вид за белых
+              <button className={`btn btn--sm ${playerColor === 'w' ? 'btn--primary' : 'btn--secondary'}`} onClick={() => { setPlayerColor('w'); resetGame(); }}>
+                ♔ Белые
               </button>
-              <button
-                className={`btn btn--sm ${playerColor === 'b' ? 'btn--primary' : 'btn--secondary'}`}
-                onClick={() => { setPlayerColor('b'); resetGame(); }}
-              >
-                ♚ Вид за чёрных
+              <button className={`btn btn--sm ${playerColor === 'b' ? 'btn--primary' : 'btn--secondary'}`} onClick={() => { setPlayerColor('b'); resetGame(); }}>
+                ♚ Чёрные
               </button>
             </div>
+            {lastMistakeIdx >= 0 && mode === 'mistakes' && (
+              <div style={{ marginTop: 12, padding: 10, background: '#FEF3C7', borderRadius: 8, fontSize: 13 }}>
+                🎯 Это позиция перед ошибкой. Найдите лучший ход вместо <strong>{moveHistory[lastMistakeIdx].san}</strong>
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ padding: 12, background: '#F9FAFB', borderRadius: 10 }}>
               <div style={{ fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
-                Оценка позиции
+                Оценка
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 24, fontWeight: 700, color: '#1A1D23' }}>
+                <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 24, fontWeight: 700, color: getEvalColor(currentEval) }}>
                   {currentEval > 0 ? '+' : ''}{currentEval.toFixed(2)}
                 </span>
-                {lastEntry?.classification && (
-                  <span style={{ fontSize: 12, color: lastColor, fontWeight: 700 }}>
-                    {getBadgeLabel(lastEntry.classification)}
-                  </span>
-                )}
+                <span style={{ fontSize: 12, color: getEvalColor(currentEval), fontWeight: 600 }}>
+                  {getEvalLabel(currentEval)}
+                </span>
               </div>
             </div>
 
@@ -172,7 +166,7 @@ export default function Trainer({ onClose }: TrainerProps) {
                 <div style={{ fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
                   Лучший ход
                 </div>
-                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 16, fontWeight: 700, color: '#4F46E5' }}>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 18, fontWeight: 700, color: '#4F46E5' }}>
                   {bestMoveHint}
                 </div>
               </div>
@@ -180,19 +174,20 @@ export default function Trainer({ onClose }: TrainerProps) {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <button className="btn btn--sm btn--primary" onClick={showBestMoveHint}>
-                💡 Показать лучший ход
+                💡 Лучший ход
               </button>
               <button className="btn btn--sm btn--secondary" onClick={undoMove} disabled={moveHistory.length === 0}>
-                ↩ Отменить ход
+                ↩ Назад
               </button>
               <button className="btn btn--sm btn--secondary" onClick={resetGame}>
-                🔄 Новая партия
+                🔄 Новая
               </button>
             </div>
 
             <div style={{ flex: 1, overflow: 'hidden' }}>
               <div style={{ fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 8 }}>
-                История ходов ({moveHistory.length})
+                История ({moveHistory.length})
+                {mode === 'mistakes' && mistakes.length > 0 && <span style={{ color: '#EF4444' }}> • Ошибок: {mistakes.length}</span>}
               </div>
               <div style={{ maxHeight: 200, overflowY: 'auto' }}>
                 {moveHistory.length === 0 && (
@@ -201,11 +196,33 @@ export default function Trainer({ onClose }: TrainerProps) {
                   </div>
                 )}
                 {moveHistory.map((m, i) => (
-                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 8px', fontSize: 13, borderBottom: '1px solid #F3F4F6' }}>
-                    <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 600 }}>
-                      {Math.floor(i / 2) + 1}{i % 2 === 0 ? '.' : '...'} {m.san}
-                    </span>
-                    <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: getClassificationColor(m.classification), fontWeight: 600 }}>
+                  <div
+                    key={i}
+                    style={{
+                      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                      padding: '6px 8px', fontSize: 13, borderBottom: '1px solid #F3F4F6',
+                      background: mistakes.includes(i) ? '#FEE2E2' : 'transparent',
+                      borderRadius: mistakes.includes(i) ? 4 : 0,
+                      cursor: mode === 'mistakes' && mistakes.includes(i) ? 'pointer' : 'default',
+                    }}
+                    onClick={() => {
+                      if (mode === 'mistakes' && mistakes.includes(i)) {
+                        playClick();
+                        goToMistake(i);
+                      }
+                    }}
+                  >
+                    <div>
+                      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 600, marginRight: 8 }}>
+                        {Math.floor(i / 2) + 1}{i % 2 === 0 ? '.' : '...'} {m.san}
+                      </span>
+                      {m.cpLoss !== undefined && m.cpLoss > 200 && (
+                        <span style={{ fontSize: 9, background: '#EF4444', color: 'white', padding: '1px 4px', borderRadius: 3 }}>
+                          ЗЕВОК
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: getEvalColor(m.eval), fontWeight: 600 }}>
                       {m.eval > 0 ? '+' : ''}{m.eval.toFixed(2)}
                     </span>
                   </div>
@@ -216,10 +233,10 @@ export default function Trainer({ onClose }: TrainerProps) {
             <div style={{ padding: 12, background: '#FEF3C7', borderRadius: 10, fontSize: 12 }}>
               <strong>💡 Советы:</strong>
               <ul style={{ margin: '8px 0 0 16px', padding: 0 }}>
-                <li>Контролируйте центр (e4, d4, e5, d5)</li>
-                <li>Развивайте лёгкие фигуры (коней и слонов)</li>
+                <li>Контролируйте центр</li>
+                <li>Развивайте лёгкие фигуры</li>
                 <li>Делайте рокировку рано</li>
-                <li>Не ходите одной фигурой дважды в дебюте</li>
+                <li>Не ходите одной фигурой дважды</li>
               </ul>
             </div>
           </div>
