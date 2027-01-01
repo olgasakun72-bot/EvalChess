@@ -739,7 +739,9 @@ export class EvalChessHub extends DurableObject {
             type: 'arrow_drawn',
             from: String(msg.from || ''),
             to: String(msg.to || ''),
-            color: String(msg.color || '#4F46E5'),
+            color: String(msg.color || '#3B82F6'),
+            shape: msg.shape === 'knight' ? 'knight' : 'straight',
+            remove: Boolean(msg.remove),
             teamId: teamOfSide(me.side),
           };
           const sideIds = new Set(room.players.filter(p => p.side === me.side).map(p => p.id));
@@ -753,7 +755,47 @@ export class EvalChessHub extends DurableObject {
           const room = att.roomId && this.rooms.get(att.roomId);
           const me = room?.players.find(p => p.id === att.playerId);
           if (room && me?.side) {
-            this.broadcast(room, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
+            const sideIds = new Set(room.players.filter(p => p.side === me.side).map(p => p.id));
+            for (const { ws: peer, att: pAtt } of this.socketsInRoom(room.id)) {
+              if (sideIds.has(pAtt.playerId)) {
+                this.send(peer, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
+              }
+            }
+          }
+          break;
+        }
+
+        case 'team_tactic': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me?.side) break;
+          const active = Boolean(msg.active);
+          const moves = Array.isArray(msg.moves)
+            ? msg.moves.slice(0, 14).map(m => ({
+                from: String(m?.from || '').slice(0, 2),
+                to: String(m?.to || '').slice(0, 2),
+                san: String(m?.san || '').slice(0, 10),
+                color: m?.color === 'b' ? 'b' : 'w',
+              }))
+            : [];
+          const payload = {
+            type: 'team_tactic',
+            active,
+            playerId: me.id,
+            playerName: me.name,
+            color: me.color,
+            teamId: teamOfSide(me.side),
+            fen: active && typeof msg.fen === 'string' ? msg.fen.slice(0, 120) : null,
+            moves: active ? moves : [],
+            lastMove: active && msg.lastMove?.from && msg.lastMove?.to
+              ? { from: String(msg.lastMove.from).slice(0, 2), to: String(msg.lastMove.to).slice(0, 2) }
+              : null,
+          };
+          const teammateIds = new Set(
+            room.players.filter(p => p.side === me.side && p.id !== me.id).map(p => p.id),
+          );
+          for (const { ws: peer, att: pAtt } of this.socketsInRoom(room.id)) {
+            if (teammateIds.has(pAtt.playerId)) this.send(peer, payload);
           }
           break;
         }

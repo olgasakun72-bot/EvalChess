@@ -2843,19 +2843,19 @@ body,
   flex-shrink: 0;
 }
 
-/* ---- Cinematic Game-Start Animation (Piece Cascade + Board Shimmer + VS Card) ---- */
+/* ---- Cinematic Game-Start Animation (Royal Flank Cascade + Dual Light Beams + VS Clash) ---- */
 .board-wrapper--intro {
-  animation: boardIntroFrame 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: boardIntroFrame 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes boardIntroFrame {
   0% {
-    transform: scale(0.968);
-    box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.45), var(--shadow-lg);
+    transform: scale(0.956);
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.45), 0 0 0 0 rgba(79, 70, 229, 0.5), var(--shadow-lg);
   }
-  55% {
-    transform: scale(1.006);
-    box-shadow: 0 0 0 10px rgba(79, 70, 229, 0.12), var(--shadow-lg);
+  50% {
+    transform: scale(1.008);
+    box-shadow: 0 0 0 12px rgba(79, 70, 229, 0.14), 0 0 38px rgba(245, 158, 11, 0.22), var(--shadow-lg);
   }
   100% {
     transform: scale(1);
@@ -2865,20 +2865,45 @@ body,
 
 .square__piece-wrap--intro {
   opacity: 0;
-  animation: pieceIntroDrop 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 
-@keyframes pieceIntroDrop {
+.square__piece-wrap--intro-top {
+  animation: pieceIntroTop 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.square__piece-wrap--intro-bottom {
+  animation: pieceIntroBottom 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pieceIntroTop {
   0% {
     opacity: 0;
-    transform: translate3d(0, -24%, 0) scale(0.72);
-    filter: drop-shadow(0 12px 10px rgba(0, 0, 0, 0.32));
+    transform: translate3d(0, -34%, 0) scale(0.68);
+    filter: drop-shadow(0 14px 12px rgba(0, 0, 0, 0.34));
   }
-  65% {
+  66% {
     opacity: 1;
-    transform: translate3d(0, 3%, 0) scale(1.06);
-    filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.18));
+    transform: translate3d(0, 4%, 0) scale(1.08);
+    filter: drop-shadow(0 4px 5px rgba(0, 0, 0, 0.2));
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: none;
+  }
+}
+
+@keyframes pieceIntroBottom {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 34%, 0) scale(0.68);
+    filter: drop-shadow(0 14px 12px rgba(0, 0, 0, 0.34));
+  }
+  66% {
+    opacity: 1;
+    transform: translate3d(0, -4%, 0) scale(1.08);
+    filter: drop-shadow(0 4px 5px rgba(0, 0, 0, 0.2));
   }
   100% {
     opacity: 1;
@@ -2896,37 +2921,80 @@ body,
   border-radius: inherit;
 }
 
-.board-intro-shimmer::before {
+.board-intro-shimmer::before,
+.board-intro-shimmer::after {
   content: '';
   position: absolute;
   top: -40%;
-  left: -80%;
-  width: 65%;
-  height: 180%;
+  left: -85%;
+  height: 185%;
+  transform: skewX(-20deg);
+}
+
+.board-intro-shimmer::before {
+  width: 62%;
   background: linear-gradient(
     112deg,
     transparent 0%,
-    rgba(255, 255, 255, 0.04) 30%,
-    rgba(255, 255, 255, 0.34) 50%,
-    rgba(99, 102, 241, 0.16) 62%,
+    rgba(255, 255, 255, 0.06) 28%,
+    rgba(255, 255, 255, 0.42) 50%,
+    rgba(245, 158, 11, 0.22) 64%,
     transparent 100%
   );
-  transform: skewX(-18deg);
-  animation: boardShimmerSweep 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+  animation: boardShimmerSweep 1.1s cubic-bezier(0.22, 1, 0.36, 1) 0.08s forwards;
+}
+
+.board-intro-shimmer::after {
+  width: 34%;
+  background: linear-gradient(
+    112deg,
+    transparent 0%,
+    rgba(99, 102, 241, 0.26) 50%,
+    transparent 100%
+  );
+  animation: boardShimmerSweep 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.32s forwards;
 }
 
 @keyframes boardShimmerSweep {
   0% {
-    transform: translateX(-20%) skewX(-18deg);
+    transform: translateX(-20%) skewX(-20deg);
     opacity: 0;
   }
   20% {
     opacity: 1;
   }
   100% {
-    transform: translateX(360%) skewX(-18deg);
+    transform: translateX(380%) skewX(-20deg);
     opacity: 0;
   }
+}
+
+.board-intro-burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 43;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.board-intro-burst::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36%;
+  height: 36%;
+  border-radius: 50%;
+  border: 2px solid rgba(245, 158, 11, 0.55);
+  box-shadow: 0 0 36px rgba(99, 102, 241, 0.32);
+  transform: translate(-50%, -50%) scale(0.3);
+  animation: boardIntroWave 1.15s cubic-bezier(0.16, 1, 0.3, 1) 0.1s forwards;
+}
+
+@keyframes boardIntroWave {
+  0% { transform: translate(-50%, -50%) scale(0.25); opacity: 0.9; }
+  100% { transform: translate(-50%, -50%) scale(3.2); opacity: 0; }
 }
 
 .board-intro-overlay {
@@ -2941,60 +3009,94 @@ body,
 }
 
 .board-intro-card {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 16px 24px;
-  border-radius: 18px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(79, 70, 229, 0.24);
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.26), 0 0 0 1px rgba(255, 255, 255, 0.5) inset;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  padding: 18px 26px 16px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(79, 70, 229, 0.28);
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.6) inset;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   max-width: 92%;
-  animation: introCardChoreo 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: introCardChoreo 1.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes introCardChoreo {
   0% {
     opacity: 0;
-    transform: translateY(14px) scale(0.86);
+    transform: translateY(18px) scale(0.84);
   }
-  18% {
+  16% {
     opacity: 1;
-    transform: translateY(0) scale(1.02);
+    transform: translateY(0) scale(1.03);
   }
-  28% {
+  25% {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
-  78% {
+  80% {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
   100% {
     opacity: 0;
-    transform: translateY(-10px) scale(0.95);
+    transform: translateY(-12px) scale(0.94);
   }
 }
 
+.board-intro-card__emblem-wrap {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.board-intro-card__halo {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(245, 158, 11, 0.65),
+    rgba(79, 70, 229, 0.15),
+    rgba(99, 102, 241, 0.7),
+    rgba(245, 158, 11, 0.15),
+    rgba(245, 158, 11, 0.65)
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  animation: spinHalo 2.6s linear infinite;
+}
+
+@keyframes spinHalo {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .board-intro-card__emblem {
-  width: 46px;
-  height: 46px;
+  position: relative;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, rgba(79, 70, 229, 0.16), rgba(245, 158, 11, 0.2));
+  background: linear-gradient(135deg, rgba(79, 70, 229, 0.16), rgba(245, 158, 11, 0.24));
   border: 1px solid rgba(79, 70, 229, 0.28);
-  box-shadow: 0 0 22px rgba(79, 70, 229, 0.25);
-  animation: introEmblemPop 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+  box-shadow: 0 0 24px rgba(245, 158, 11, 0.28);
+  animation: introEmblemPop 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.08s both;
 }
 
 @keyframes introEmblemPop {
-  0% { transform: scale(0.4) rotate(-18deg); opacity: 0; }
-  65% { transform: scale(1.12) rotate(4deg); opacity: 1; }
+  0% { transform: scale(0.35) rotate(-24deg); opacity: 0; }
+  65% { transform: scale(1.14) rotate(5deg); opacity: 1; }
   100% { transform: scale(1) rotate(0deg); opacity: 1; }
 }
 
@@ -3002,7 +3104,7 @@ body,
   font-size: 11px;
   font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   color: var(--accent);
 }
 
@@ -3021,6 +3123,24 @@ body,
   font-weight: 700;
   font-size: 14px;
   color: var(--text);
+}
+
+.board-intro-card__player--left {
+  animation: clashLeft 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+}
+
+.board-intro-card__player--right {
+  animation: clashRight 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+}
+
+@keyframes clashLeft {
+  0% { opacity: 0; transform: translateX(-22px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes clashRight {
+  0% { opacity: 0; transform: translateX(22px); }
+  100% { opacity: 1; transform: translateX(0); }
 }
 
 .board-intro-card__dot {
@@ -3054,9 +3174,17 @@ body,
   font-weight: 900;
   letter-spacing: 0.08em;
   color: #FFFFFF;
-  background: linear-gradient(135deg, #4F46E5, #7C3AED);
-  padding: 2px 8px;
+  background: linear-gradient(135deg, #4F46E5, #F59E0B);
+  padding: 3px 9px;
   border-radius: 999px;
+  box-shadow: 0 3px 12px rgba(79, 70, 229, 0.35);
+  animation: vsClashPop 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.24s both;
+}
+
+@keyframes vsClashPop {
+  0% { opacity: 0; transform: scale(0.3) rotate(-14deg); }
+  65% { opacity: 1; transform: scale(1.18) rotate(3deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
 }
 
 .board-intro-card__meta {
@@ -3079,6 +3207,23 @@ body,
 .board-intro-card__side {
   font-weight: 600;
   color: var(--text);
+}
+
+.board-intro-card__bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(90deg, #4F46E5, #F59E0B, #06B6D4);
+  transform-origin: left center;
+  animation: introBarDrain 1.75s linear 0.08s forwards;
+}
+
+@keyframes introBarDrain {
+  0% { transform: scaleX(0); }
+  15% { transform: scaleX(1); }
+  100% { transform: scaleX(0); transform-origin: right center; }
 }
 
 /* ---- Night & Pitch-Black overrides for new elements ---- */
@@ -3459,17 +3604,658 @@ html, body {
   }
 }
 
+/* ==========================================================================
+   Hold-RMB Smart Piece Trajectory Highlights (Blue = Ours, Orange = Opponent)
+   ========================================================================== */
+.square--rmb-origin-own {
+  box-shadow: inset 0 0 0 3px #3B82F6, inset 0 0 14px rgba(59, 130, 246, 0.35);
+}
+
+.square--rmb-origin-opp {
+  box-shadow: inset 0 0 0 3px #F97316, inset 0 0 14px rgba(249, 115, 22, 0.35);
+}
+
+.square--rmb-target-own::after,
+.square--rmb-target-opp::after {
+  content: '';
+  position: absolute;
+  width: 30%;
+  height: 30%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 6;
+  animation: rmbDotPop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.square--rmb-target-own::after {
+  background: rgba(59, 130, 246, 0.78);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+}
+
+.square--rmb-target-opp::after {
+  background: rgba(249, 115, 22, 0.8);
+  box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.24);
+}
+
+.square--rmb-capture-own::after,
+.square--rmb-capture-opp::after {
+  content: '';
+  position: absolute;
+  inset: 7%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 6;
+  animation: rmbDotPop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.square--rmb-capture-own::after {
+  border: 4px solid rgba(59, 130, 246, 0.85);
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.4);
+}
+
+.square--rmb-capture-opp::after {
+  border: 4px solid rgba(249, 115, 22, 0.88);
+  box-shadow: 0 0 10px rgba(249, 115, 22, 0.42);
+}
+
+.square--rmb-hover-own {
+  background: rgba(59, 130, 246, 0.42) !important;
+  box-shadow: inset 0 0 0 2px #2563EB;
+}
+
+.square--rmb-hover-opp {
+  background: rgba(249, 115, 22, 0.42) !important;
+  box-shadow: inset 0 0 0 2px #EA580C;
+}
+
+@keyframes rmbDotPop {
+  0% { transform: scale(0.35); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* ==========================================================================
+   Live Teammate Ctrl Tactic Overlay (2v2)
+   ========================================================================== */
+.board-wrapper--teammate-tactic .chess-board {
+  box-shadow: 0 0 0 3px #3B82F6, 0 12px 32px rgba(59, 130, 246, 0.3);
+}
+
+.calc-mode-banner--teammate {
+  background: rgba(30, 64, 175, 0.94);
+  color: #EFF6FF;
+  pointer-events: auto;
+  box-shadow: 0 8px 24px rgba(30, 64, 175, 0.35);
+}
+
+.calc-mode-banner__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55);
+}
+
+.calc-mode-banner__close {
+  border: none;
+  background: rgba(255, 255, 255, 0.18);
+  color: #FFFFFF;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+
+.calc-mode-banner__close:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* ==========================================================================
+   Dramatic On-Board & Modal Game-End Animations
+   ========================================================================== */
+.board-wrapper--end-win .chess-board {
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.72), 0 14px 38px rgba(245, 158, 11, 0.28);
+}
+
+.board-wrapper--end-loss .chess-board {
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.65), 0 14px 34px rgba(239, 68, 68, 0.22);
+}
+
+.board-wrapper--end-draw .chess-board {
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.65), 0 14px 30px rgba(100, 116, 139, 0.2);
+}
+
+.square--king-winner {
+  background: radial-gradient(circle, rgba(250, 204, 21, 0.68) 0%, rgba(245, 158, 11, 0.28) 65%, transparent 100%) !important;
+  animation: kingWinnerGlow 1.6s ease-in-out infinite;
+}
+
+@keyframes kingWinnerGlow {
+  0%, 100% { box-shadow: inset 0 0 0 3px rgba(245, 158, 11, 0.85), inset 0 0 18px rgba(250, 204, 21, 0.55); }
+  50% { box-shadow: inset 0 0 0 4px rgba(251, 191, 36, 1), inset 0 0 28px rgba(250, 204, 21, 0.8); }
+}
+
+.square__piece-wrap--winner-king {
+  animation: winnerKingLift 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes winnerKingLift {
+  0% { transform: scale(1); }
+  45% { transform: translateY(-8%) scale(1.12); filter: drop-shadow(0 8px 12px rgba(245, 158, 11, 0.55)); }
+  100% { transform: translateY(-2%) scale(1.04); filter: drop-shadow(0 4px 8px rgba(245, 158, 11, 0.4)); }
+}
+
+.king-crown-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #FBBF24, #F59E0B);
+  box-shadow: 0 3px 10px rgba(245, 158, 11, 0.55), 0 0 0 2px #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 25;
+  pointer-events: none;
+  animation: kingCrownPop 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.15s both;
+}
+
+@keyframes kingCrownPop {
+  0% { opacity: 0; transform: scale(0.2) translateY(8px) rotate(-25deg); }
+  65% { opacity: 1; transform: scale(1.18) translateY(-2px) rotate(6deg); }
+  100% { opacity: 1; transform: scale(1) translateY(0) rotate(0deg); }
+}
+
+.square--king-defeated {
+  background: radial-gradient(circle, rgba(239, 68, 68, 0.62) 0%, rgba(185, 28, 28, 0.25) 68%, transparent 100%) !important;
+  box-shadow: inset 0 0 0 3px rgba(239, 68, 68, 0.85);
+}
+
+.square__piece-wrap--defeated-king {
+  animation: defeatedKingFall 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform-origin: 55% 78%;
+}
+
+@keyframes defeatedKingFall {
+  0% { transform: rotate(0deg) scale(1); filter: none; }
+  30% { transform: rotate(-10deg) scale(1.03); }
+  65% { transform: rotate(32deg) translateY(4%) scale(0.95); }
+  100% { transform: rotate(28deg) translateY(5%) scale(0.94); filter: saturate(0.75) drop-shadow(0 4px 8px rgba(185, 28, 28, 0.45)); }
+}
+
+.square--king-draw {
+  box-shadow: inset 0 0 0 3px rgba(148, 163, 184, 0.88), inset 0 0 16px rgba(148, 163, 184, 0.4);
+}
+
+/* On-board sweeping Game-End Ribbon + Victory Sparkles */
+.board-end-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 72;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.board-end-ribbon {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 26px;
+  border-radius: 999px;
+  color: #FFFFFF;
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: endRibbonChoreo 1.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.board-end-ribbon--win {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.96), rgba(217, 119, 6, 0.95));
+  border: 1.5px solid rgba(254, 243, 199, 0.75);
+}
+
+.board-end-ribbon--loss {
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.95), rgba(153, 27, 27, 0.95));
+  border: 1.5px solid rgba(254, 202, 202, 0.5);
+}
+
+.board-end-ribbon--draw {
+  background: linear-gradient(135deg, rgba(71, 85, 105, 0.95), rgba(51, 65, 85, 0.95));
+  border: 1.5px solid rgba(226, 232, 240, 0.5);
+}
+
+.board-end-ribbon__icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.board-end-ribbon__title {
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+}
+
+.board-end-ribbon__sub {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  opacity: 0.9;
+  margin-top: 2px;
+}
+
+@keyframes endRibbonChoreo {
+  0% { opacity: 0; transform: scale(0.68) translateY(14px); }
+  20% { opacity: 1; transform: scale(1.05) translateY(0); }
+  30% { opacity: 1; transform: scale(1) translateY(0); }
+  78% { opacity: 1; transform: scale(1) translateY(0); }
+  100% { opacity: 0; transform: scale(1.06) translateY(-10px); }
+}
+
+.board-end-sparkles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.board-end-sparkle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #FBBF24;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.9);
+  animation: endSparkleFly 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.board-end-sparkle--1  { --tx: -120px; --ty: -95px;  background: #FBBF24; }
+.board-end-sparkle--2  { --tx: 115px;  --ty: -105px; background: #38BDF8; animation-delay: 0.04s; }
+.board-end-sparkle--3  { --tx: -145px; --ty: 10px;   background: #A78BFA; animation-delay: 0.06s; }
+.board-end-sparkle--4  { --tx: 148px;  --ty: 18px;   background: #34D399; animation-delay: 0.03s; }
+.board-end-sparkle--5  { --tx: -95px;  --ty: 110px;  background: #F59E0B; animation-delay: 0.08s; }
+.board-end-sparkle--6  { --tx: 105px;  --ty: 105px;  background: #F472B6; animation-delay: 0.05s; }
+.board-end-sparkle--7  { --tx: -20px;  --ty: -135px; background: #FDE047; animation-delay: 0.02s; }
+.board-end-sparkle--8  { --tx: 25px;   --ty: 132px;  background: #60A5FA; animation-delay: 0.07s; }
+.board-end-sparkle--9  { --tx: -75px;  --ty: -125px; background: #FB923C; animation-delay: 0.1s; }
+.board-end-sparkle--10 { --tx: 82px;   --ty: -120px; background: #4ADE80; animation-delay: 0.09s; }
+.board-end-sparkle--11 { --tx: -132px; --ty: 72px;   background: #FACC15; animation-delay: 0.11s; }
+.board-end-sparkle--12 { --tx: 130px;  --ty: -56px;  background: #818CF8; animation-delay: 0.12s; }
+
+@keyframes endSparkleFly {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.3) rotate(0deg); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--tx)), calc(-50% + var(--ty))) scale(1.25) rotate(220deg); }
+}
+
+/* ---- Upgraded Celebratory / Dramatic Centered Game-Over Modal ---- */
+.game-over-modal {
+  overflow: hidden;
+  animation: gameOverModalEnter 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.game-over-modal--win {
+  border: 1.5px solid rgba(245, 158, 11, 0.45);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.34), 0 0 42px rgba(245, 158, 11, 0.18);
+}
+
+.game-over-modal--loss {
+  border: 1.5px solid rgba(239, 68, 68, 0.36);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.36), 0 0 36px rgba(239, 68, 68, 0.14);
+}
+
+@keyframes gameOverModalEnter {
+  0% { opacity: 0; transform: translateY(22px) scale(0.88); }
+  65% { opacity: 1; transform: translateY(-2px) scale(1.02); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.game-over-modal__emblem-wrap {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.game-over-modal__rays {
+  position: absolute;
+  inset: -16px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.game-over-modal__emblem-wrap--win .game-over-modal__rays {
+  opacity: 1;
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(251, 191, 36, 0.24) 0deg 14deg,
+    transparent 14deg 30deg
+  );
+  -webkit-mask: radial-gradient(circle, #000 32%, transparent 72%);
+  mask: radial-gradient(circle, #000 32%, transparent 72%);
+  animation: spinHalo 14s linear infinite;
+}
+
+.game-over-modal__ring {
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.game-over-modal__emblem-wrap--win .game-over-modal__ring {
+  border: 2px solid rgba(245, 158, 11, 0.6);
+  animation: endRingPulse 1.9s ease-out infinite;
+}
+
+.game-over-modal__emblem-wrap--loss .game-over-modal__ring {
+  border: 2px solid rgba(239, 68, 68, 0.55);
+  animation: endRingPulse 2.2s ease-out infinite;
+}
+
+.game-over-modal__emblem-wrap--draw .game-over-modal__ring {
+  border: 2px solid rgba(148, 163, 184, 0.55);
+  animation: endRingPulse 2.4s ease-out infinite;
+}
+
+@keyframes endRingPulse {
+  0% { transform: scale(0.92); opacity: 0.9; }
+  100% { transform: scale(1.48); opacity: 0; }
+}
+
+.game-over-modal__emblem {
+  position: relative;
+  z-index: 2;
+  margin-bottom: 0;
+}
+
+.game-over-modal__emblem--win {
+  animation: trophyBounce 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+.game-over-modal__emblem--loss {
+  animation: defeatShake 0.62s ease-out 0.1s both;
+}
+
+@keyframes trophyBounce {
+  0% { opacity: 0; transform: scale(0.35) rotate(-18deg); }
+  55% { opacity: 1; transform: scale(1.16) rotate(6deg); }
+  80% { transform: scale(0.95) rotate(-2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+@keyframes defeatShake {
+  0% { opacity: 0; transform: scale(0.6); }
+  35% { opacity: 1; transform: scale(1.06) rotate(-7deg); }
+  60% { transform: rotate(6deg); }
+  80% { transform: rotate(-3deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+/* Confetti shower inside Victory Game-Over Modal */
+.game-over-confetti {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.game-over-confetti__piece {
+  position: absolute;
+  top: -12px;
+  width: 8px;
+  height: 14px;
+  border-radius: 2px;
+  opacity: 0;
+  animation: confettiDrop 2.4s cubic-bezier(0.2, 0.65, 0.3, 1) forwards;
+}
+
+.game-over-confetti__piece--1  { left: 6%;  background: #F59E0B; animation-delay: 0.02s; --dx: 16px; }
+.game-over-confetti__piece--2  { left: 12%; background: #3B82F6; animation-delay: 0.14s; --dx: -12px; }
+.game-over-confetti__piece--3  { left: 18%; background: #10B981; animation-delay: 0.08s; --dx: 20px; }
+.game-over-confetti__piece--4  { left: 24%; background: #FBBF24; animation-delay: 0.22s; --dx: -18px; }
+.game-over-confetti__piece--5  { left: 30%; background: #EC4899; animation-delay: 0.05s; --dx: 14px; }
+.game-over-confetti__piece--6  { left: 36%; background: #6366F1; animation-delay: 0.18s; --dx: -10px; }
+.game-over-confetti__piece--7  { left: 42%; background: #FACC15; animation-delay: 0.1s;  --dx: 22px; }
+.game-over-confetti__piece--8  { left: 48%; background: #34D399; animation-delay: 0.26s; --dx: -16px; }
+.game-over-confetti__piece--9  { left: 54%; background: #FB923C; animation-delay: 0.04s; --dx: 12px; }
+.game-over-confetti__piece--10 { left: 60%; background: #38BDF8; animation-delay: 0.2s;  --dx: -20px; }
+.game-over-confetti__piece--11 { left: 66%; background: #F59E0B; animation-delay: 0.12s; --dx: 18px; }
+.game-over-confetti__piece--12 { left: 72%; background: #A78BFA; animation-delay: 0.28s; --dx: -14px; }
+.game-over-confetti__piece--13 { left: 78%; background: #22C55E; animation-delay: 0.06s; --dx: 10px; }
+.game-over-confetti__piece--14 { left: 84%; background: #F472B6; animation-delay: 0.16s; --dx: -18px; }
+.game-over-confetti__piece--15 { left: 90%; background: #FDE047; animation-delay: 0.09s; --dx: -12px; }
+.game-over-confetti__piece--16 { left: 22%; background: #818CF8; animation-delay: 0.34s; --dx: 24px; }
+.game-over-confetti__piece--17 { left: 52%; background: #FBBF24; animation-delay: 0.32s; --dx: -22px; }
+.game-over-confetti__piece--18 { left: 76%; background: #38BDF8; animation-delay: 0.36s; --dx: 14px; }
+
+@keyframes confettiDrop {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(0deg) scale(0.8); }
+  12% { opacity: 0.95; }
+  85% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate3d(var(--dx, 10px), 340px, 0) rotate(540deg) scale(0.95); }
+}
+
+/* ==========================================================================
+   Enhanced Puzzles Modal (Multi-level + Theme Filter Chips + Progress Pills)
+   ========================================================================== */
+.puzzles-stat-pill {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.puzzles-stat-pill strong {
+  color: #16A34A;
+}
+
+.puzzles-stat-pill--streak strong {
+  color: #F59E0B;
+}
+
+.puzzles-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.puzzles-category-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.puzzles-cat-chip {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.puzzles-cat-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.puzzles-cat-chip--active {
+  background: var(--accent-light);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.puzzles-info-card {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.puzzles-info-card__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.puzzles-info-card__title {
+  font-weight: 700;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.puzzles-solved-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(34, 197, 94, 0.16);
+  color: #16A34A;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.puzzles-info-card__rating {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-light);
+  padding: 2px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.puzzles-info-card__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.puzzles-step-pill {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.puzzles-toast {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: #FFFFFF;
+  padding: 12px 22px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 15px;
+  z-index: 200;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  animation: badge-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.puzzles-toast--wrong {
+  background: rgba(239, 68, 68, 0.96);
+}
+
+.puzzles-toast--ok {
+  background: rgba(22, 163, 74, 0.96);
+}
+
+.puzzles-hint-bar {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.puzzles-hint-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--yellow-light);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .board-wrapper--intro,
   .square__piece-wrap--intro,
+  .square__piece-wrap--intro-top,
+  .square__piece-wrap--intro-bottom,
+  .square__piece-wrap--winner-king,
+  .square__piece-wrap--defeated-king,
   .board-intro-shimmer::before,
+  .board-intro-shimmer::after,
+  .board-intro-burst::before,
   .board-intro-card,
+  .board-intro-card__halo,
   .board-intro-card__emblem,
+  .board-intro-card__player--left,
+  .board-intro-card__player--right,
+  .board-intro-card__vs,
+  .board-intro-card__bar,
+  .board-end-ribbon,
+  .board-end-sparkle,
+  .king-crown-badge,
+  .square--king-winner,
+  .game-over-modal,
+  .game-over-modal__rays,
+  .game-over-modal__ring,
+  .game-over-modal__emblem--win,
+  .game-over-modal__emblem--loss,
+  .game-over-confetti__piece,
   .capture-burst,
   .captured-ghost,
   .square--check,
   .square--legal::after,
   .square--legal-capture::after,
+  .square--rmb-target-own::after,
+  .square--rmb-target-opp::after,
+  .square--rmb-capture-own::after,
+  .square--rmb-capture-opp::after,
   .move-quality-circle,
   .moves-panel__dot,
   .modal-overlay,

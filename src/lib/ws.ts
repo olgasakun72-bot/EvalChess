@@ -1,4 +1,4 @@
-import type { BotDifficulty, GameMode, RoomState, ServerMove, PieceColor, SidePreference } from './types';
+import type { BotDifficulty, GameMode, RoomState, ServerMove, PieceColor, SidePreference, TacticMove } from './types';
 
 // Purge any legacy saved custom server URL so all clients always use the built-in cloud server
 try { localStorage.removeItem('evalchess_ws_url'); } catch { /* */ }
@@ -23,8 +23,9 @@ export type WsMessage =
   | { type: 'make_move'; from: string; to: string; promotion?: string; byBot?: boolean }
   | { type: 'assign_players'; assignments: { playerId: string; side: PieceColor; seat: number }[] }
   | { type: 'chat_message'; text: string; teamChat: boolean }
-  | { type: 'draw_arrow'; from: string; to: string; color: string }
+  | { type: 'draw_arrow'; from: string; to: string; color: string; shape?: 'straight' | 'knight'; remove?: boolean }
   | { type: 'clear_arrows' }
+  | { type: 'team_tactic'; active: boolean; fen?: string | null; moves?: TacticMove[]; lastMove?: { from: string; to: string } | null }
   | { type: 'resign' }
   | { type: 'offer_draw' }
   | { type: 'respond_draw'; accept: boolean }
@@ -62,8 +63,19 @@ export type WsResponse =
       teamId: number | null;
       timestamp: number;
     }
-  | { type: 'arrow_drawn'; from: string; to: string; color: string; teamId: number }
+  | { type: 'arrow_drawn'; from: string; to: string; color: string; shape?: 'straight' | 'knight'; remove?: boolean; teamId: number }
   | { type: 'arrows_cleared'; teamId: number }
+  | {
+      type: 'team_tactic';
+      active: boolean;
+      playerId: string;
+      playerName: string;
+      color: string;
+      teamId: number;
+      fen: string | null;
+      moves: TacticMove[];
+      lastMove: { from: string; to: string } | null;
+    }
   | { type: 'draw_offered'; fromSide: PieceColor; fromName: string }
   | { type: 'draw_declined'; byName: string }
   | { type: 'game_over'; result: string; reason: string }

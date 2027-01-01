@@ -719,7 +719,9 @@ wss.on('connection', (ws, req) => {
             type: 'arrow_drawn',
             from: String(msg.from || ''),
             to: String(msg.to || ''),
-            color: String(msg.color || '#4F46E5'),
+            color: String(msg.color || '#3B82F6'),
+            shape: msg.shape === 'knight' ? 'knight' : 'straight',
+            remove: Boolean(msg.remove),
             teamId: teamOfSide(me.side),
           };
           for (const p of room.players) {
@@ -733,7 +735,45 @@ wss.on('connection', (ws, req) => {
           const room = session && rooms.get(session.roomId);
           const me = room?.players.find(p => p.id === session.playerId);
           if (room && me?.side) {
-            broadcast(room, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
+            const payload = JSON.stringify({ type: 'arrows_cleared', teamId: teamOfSide(me.side) });
+            for (const p of room.players) {
+              if (p.side === me.side && p.connected && p.ws?.readyState === 1) p.ws.send(payload);
+            }
+          }
+          break;
+        }
+
+        case 'team_tactic': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me?.side) break;
+          const active = Boolean(msg.active);
+          const moves = Array.isArray(msg.moves)
+            ? msg.moves.slice(0, 14).map(m => ({
+                from: String(m?.from || '').slice(0, 2),
+                to: String(m?.to || '').slice(0, 2),
+                san: String(m?.san || '').slice(0, 10),
+                color: m?.color === 'b' ? 'b' : 'w',
+              }))
+            : [];
+          const payload = JSON.stringify({
+            type: 'team_tactic',
+            active,
+            playerId: me.id,
+            playerName: me.name,
+            color: me.color,
+            teamId: teamOfSide(me.side),
+            fen: active && typeof msg.fen === 'string' ? msg.fen.slice(0, 120) : null,
+            moves: active ? moves : [],
+            lastMove: active && msg.lastMove?.from && msg.lastMove?.to
+              ? { from: String(msg.lastMove.from).slice(0, 2), to: String(msg.lastMove.to).slice(0, 2) }
+              : null,
+          });
+          for (const p of room.players) {
+            if (p.side === me.side && p.id !== me.id && p.connected && p.ws?.readyState === 1) {
+              p.ws.send(payload);
+            }
           }
           break;
         }
