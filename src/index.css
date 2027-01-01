@@ -295,6 +295,7 @@ body {
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.22);
   pointer-events: none;
+  animation: dot-pop 120ms ease-out;
 }
 .square--legal-capture::after {
   content: '';
@@ -306,8 +307,12 @@ body {
   border: 5px solid rgba(0, 0, 0, 0.22);
   box-sizing: border-box;
   pointer-events: none;
+  animation: dot-pop 120ms ease-out;
 }
-.square--check { background: radial-gradient(circle, rgba(239,68,68,0.7) 0%, transparent 70%) !important; }
+.square--check {
+  background: radial-gradient(circle, rgba(239,68,68,0.75) 0%, transparent 72%) !important;
+  animation: check-pulse 1.3s ease-in-out infinite;
+}
 .square--last-move { background: rgba(255, 235, 59, 0.4) !important; }
 .square--drag-over { background: rgba(79, 70, 229, 0.3) !important; }
 
@@ -321,16 +326,102 @@ body {
   position: relative;
 }
 
+.square__piece-wrap {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  position: relative;
+}
+
+.square__piece-wrap--glide {
+  z-index: 40;
+  will-change: transform;
+  animation: piece-glide 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.square__piece-wrap--glide .square__piece {
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.32));
+}
+
+.capture-burst {
+  position: absolute;
+  inset: 8%;
+  border-radius: 50%;
+  border: 3px solid rgba(251, 191, 36, 0.9);
+  pointer-events: none;
+  z-index: 25;
+  animation: capture-burst 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.captured-ghost {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 20;
+  animation: captured-fade 280ms ease-out forwards;
+}
+
+@keyframes piece-glide {
+  0% {
+    transform: translate(var(--from-x, 0%), var(--from-y, 0%)) scale(1.02);
+  }
+  45% {
+    transform: translate(calc(var(--from-x, 0%) * 0.42), calc(var(--from-y, 0%) * 0.42 - 6%)) scale(1.1);
+  }
+  100% {
+    transform: translate(0%, 0%) scale(1);
+  }
+}
+
+@keyframes capture-burst {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+@keyframes captured-fade {
+  0% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(0.45);
+    opacity: 0;
+  }
+}
+
+@keyframes check-pulse {
+  0%, 100% { box-shadow: inset 0 0 12px rgba(239, 68, 68, 0.55); }
+  50% { box-shadow: inset 0 0 24px rgba(239, 68, 68, 0.92); }
+}
+
+@keyframes dot-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
 .square__piece {
   width: 85%;
   height: 85%;
   pointer-events: none;
   filter: drop-shadow(0 1.5px 2px rgba(0, 0, 0, 0.22));
-  transition: opacity 0.1s;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease, opacity 0.12s ease;
 }
 
 .square--selected .square__piece {
-  opacity: 0.7;
+  transform: translateY(-3px) scale(1.07);
+  filter: drop-shadow(0 5px 8px rgba(0, 0, 0, 0.3));
 }
 
 /* Promotion picker */
@@ -1489,3 +1580,401 @@ body {
 }
 
 .status-bar__dot--wait { background: var(--yellow); animation: none; }
+
+.btn--icon {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.theme-picker {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.status-bar__live--btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 4px 8px;
+  margin: -4px -8px;
+  border-radius: 8px;
+  transition: background 0.15s;
+}
+.status-bar__live--btn:hover {
+  background: #F3F4F6;
+}
+.status-bar__gear {
+  font-size: 12px;
+  opacity: 0.55;
+  margin-left: 2px;
+}
+
+/* ==========================================================================
+   Night Theme (Dark Mode)
+   ========================================================================== */
+[data-theme="dark"] {
+  --bg: #0B1120;
+  --card: #151F32;
+  --text: #F1F5F9;
+  --text-muted: #94A3B8;
+  --text-light: #64748B;
+  --border: #263349;
+  --light-square: #D2D8B8;
+  --dark-square: #5D7E4A;
+  --accent: #6366F1;
+  --accent-light: rgba(99, 102, 241, 0.2);
+  --blue: #60A5FA;
+  --blue-light: rgba(59, 130, 246, 0.2);
+  --orange: #FB923C;
+  --orange-light: rgba(249, 115, 22, 0.2);
+  --teal: #2DD4BF;
+  --teal-light: rgba(20, 184, 166, 0.2);
+  --green: #4ADE80;
+  --green-light: rgba(34, 197, 94, 0.2);
+  --yellow: #FACC15;
+  --yellow-light: rgba(234, 179, 8, 0.2);
+  --red: #F87171;
+  --red-light: rgba(239, 68, 68, 0.2);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 10px 36px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+[data-theme="dark"] body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+[data-theme="dark"] .card {
+  border: 1px solid var(--border);
+}
+
+[data-theme="dark"] .btn--primary {
+  background: #6366F1;
+  color: #FFFFFF;
+}
+[data-theme="dark"] .btn--primary:hover {
+  background: #4F46E5;
+}
+
+[data-theme="dark"] .btn--secondary {
+  background: #1E293B;
+  color: var(--text);
+  border-color: var(--border);
+}
+[data-theme="dark"] .btn--secondary:hover {
+  background: #28354C;
+}
+
+[data-theme="dark"] .btn--ghost:hover {
+  background: #1E293B;
+  color: var(--text);
+}
+
+[data-theme="dark"] .segmented,
+[data-theme="dark"] .status-bar__room,
+[data-theme="dark"] .player-card__timer,
+[data-theme="dark"] .chat-tab,
+[data-theme="dark"] .replay-btn,
+[data-theme="dark"] .modal__close,
+[data-theme="dark"] .archive-item__result--draw,
+[data-theme="dark"] .archive-item__accuracy,
+[data-theme="dark"] .settings-status,
+[data-theme="dark"] .player-card__badge--bot {
+  background: #1E293B;
+  color: var(--text-muted);
+}
+
+[data-theme="dark"] .player-card__timer {
+  color: var(--text);
+}
+[data-theme="dark"] .player-card__timer--active {
+  background: #6366F1;
+  color: #FFFFFF;
+}
+
+[data-theme="dark"] .player-card--active {
+  box-shadow: 0 4px 24px rgba(99, 102, 241, 0.25);
+}
+
+[data-theme="dark"] .player-card__avatar--waiting {
+  background: #1E293B;
+  color: #64748B;
+}
+
+[data-theme="dark"] .player-card__badge--admin {
+  background: rgba(234, 179, 8, 0.2);
+  color: #FDE047;
+}
+
+[data-theme="dark"] .status-bar__live--btn:hover,
+[data-theme="dark"] .moves-panel__move:hover,
+[data-theme="dark"] .archive-item:hover,
+[data-theme="dark"] .replay-btn:hover {
+  background: #1E293B;
+}
+
+[data-theme="dark"] .invite-widget__code,
+[data-theme="dark"] .side-picker__btn,
+[data-theme="dark"] .promotion-picker__btn,
+[data-theme="dark"] .team-manager {
+  background: #1A253A;
+  border-color: var(--border);
+  color: var(--text);
+}
+
+[data-theme="dark"] .side-picker__btn:hover {
+  background: var(--accent-light);
+  border-color: #6366F1;
+}
+
+[data-theme="dark"] .side-picker__btn--active {
+  background: #6366F1;
+  border-color: #6366F1;
+  color: #FFFFFF;
+}
+
+[data-theme="dark"] .modal {
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+[data-theme="dark"] .modal-overlay {
+  background: rgba(2, 6, 23, 0.72);
+}
+
+[data-theme="dark"] .modal__body input,
+[data-theme="dark"] .modal__body select,
+[data-theme="dark"] .chat-panel__input,
+[data-theme="dark"] .invite-widget__input,
+[data-theme="dark"] .profile-panel__row input,
+[data-theme="dark"] .team-manager__row select {
+  background: #0F172A;
+  color: var(--text);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .modal__body input::placeholder,
+[data-theme="dark"] .chat-panel__input::placeholder,
+[data-theme="dark"] .invite-widget__input::placeholder {
+  color: #64748B;
+}
+
+[data-theme="dark"] .modal__hint code {
+  background: #1E293B;
+  color: #C7D2FE;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+[data-theme="dark"] .chat-message__avatar {
+  background: #28354C;
+  color: var(--text);
+}
+
+[data-theme="dark"] .eval-bar {
+  border-color: #475569;
+  background: #0F172A;
+}
+
+[data-theme="dark"] .eval-advantage--white {
+  background: #F8FAFC;
+  color: #0F172A;
+  border-color: #CBD5E1;
+}
+[data-theme="dark"] .eval-advantage--black {
+  background: #0F172A;
+  color: #F8FAFC;
+  border-color: #475569;
+}
+[data-theme="dark"] .eval-advantage--equal {
+  background: #1E293B;
+  color: var(--text-muted);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .waiting-banner {
+  background: rgba(99, 102, 241, 0.14);
+  border-color: rgba(129, 140, 248, 0.45);
+  color: #E0E7FF;
+}
+[data-theme="dark"] .waiting-banner__desc {
+  color: #A5B4FC;
+}
+
+[data-theme="dark"] .board-overlay-pill--review {
+  background: rgba(66, 32, 6, 0.94);
+  color: #FDE68A;
+  border-color: #CA8A04;
+}
+[data-theme="dark"] .board-overlay-pill--result {
+  background: rgba(20, 83, 45, 0.95);
+  color: #DCFCE7;
+  border-color: #22C55E;
+}
+
+[data-theme="dark"] .settings-status--connected {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86EFAC;
+}
+[data-theme="dark"] .settings-status--connecting {
+  background: rgba(234, 179, 8, 0.2);
+  color: #FDE047;
+}
+[data-theme="dark"] .settings-status--error {
+  background: rgba(239, 68, 68, 0.2);
+  color: #FCA5A5;
+}
+
+[data-theme="dark"] .settings-ping {
+  background: rgba(99, 102, 241, 0.2);
+  color: #C7D2FE;
+}
+
+[data-theme="dark"] .square--light .square__coord { color: #5D7E4A; }
+[data-theme="dark"] .square--dark .square__coord { color: #D2D8B8; }
+
+[data-theme="dark"] .toast {
+  background: #1E293B;
+  border: 1px solid #334155;
+  color: #F8FAFC;
+}
+[data-theme="dark"] .toast--error {
+  background: #991B1B;
+  border-color: #DC2626;
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* ==========================================================================
+   Polished UI Micro-Animations (GPU-composited, zero layout shift)
+   ========================================================================== */
+body,
+.card,
+.player-card__timer,
+.eval-advantage,
+.top-bar__mode,
+.top-bar__control {
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.btn:active {
+  transform: scale(0.97);
+}
+
+.modal-overlay {
+  animation: modal-fade 160ms ease-out;
+}
+
+.modal {
+  animation: modal-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.promotion-overlay {
+  animation: modal-fade 140ms ease-out;
+}
+
+.promotion-picker {
+  animation: modal-pop 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toast {
+  animation: toast-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.board-overlay-pill {
+  animation: pill-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.moves-panel__move {
+  transition: background-color 0.14s ease, color 0.14s ease;
+  animation: item-fade-in 180ms ease-out;
+}
+
+.moves-panel__badge {
+  animation: badge-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chat-message {
+  animation: item-fade-in 180ms ease-out;
+}
+
+.eval-bar__white {
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.player-card--active {
+  animation: active-glow 2.4s ease-in-out infinite;
+}
+
+@keyframes modal-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modal-pop {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes pill-in {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(0.95); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+@keyframes item-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes badge-pop {
+  0% { transform: scale(0.75); opacity: 0; }
+  70% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes active-glow {
+  0%, 100% { box-shadow: 0 4px 18px rgba(79, 70, 229, 0.14); }
+  50% { box-shadow: 0 4px 26px rgba(99, 102, 241, 0.28); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .square__piece-wrap--glide,
+  .capture-burst,
+  .captured-ghost,
+  .square--check,
+  .square--legal::after,
+  .square--legal-capture::after,
+  .modal-overlay,
+  .modal,
+  .promotion-overlay,
+  .promotion-picker,
+  .toast,
+  .board-overlay-pill,
+  .moves-panel__move,
+  .moves-panel__badge,
+  .chat-message,
+  .player-card--active {
+    animation: none !important;
+    transition: none !important;
+  }
+}

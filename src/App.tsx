@@ -7,7 +7,7 @@ import EvalSection from './components/EvalSection';
 import ChatPanel from './components/ChatPanel';
 import GameArchive from './components/GameArchive';
 import CreateRoomModal from './components/CreateRoomModal';
-import SettingsModal from './components/SettingsModal';
+import SettingsModal, { type ThemeMode } from './components/SettingsModal';
 import VisitorCounter from './components/VisitorCounter';
 import ErrorBoundary from './components/ErrorBoundary';
 import Puzzles from './components/Puzzles';
@@ -34,19 +34,32 @@ const PROFILE_KEY = 'evalchess_profile';
 const ACTIVE_ROOM_KEY = 'evalchess_active_room';
 const PREFS_KEY = 'evalchess_prefs';
 
-function loadPrefs(): { showCoordinates: boolean; defaultSide: SidePreference } {
+interface AppPrefs {
+  showCoordinates: boolean;
+  defaultSide: SidePreference;
+  theme: ThemeMode;
+  animations: boolean;
+}
+
+function loadPrefs(): AppPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { showCoordinates: true, defaultSide: 'random' };
+    if (!raw) return { showCoordinates: true, defaultSide: 'random', theme: 'light', animations: true };
     const parsed = JSON.parse(raw);
     const side: SidePreference = parsed.defaultSide === 'w' || parsed.defaultSide === 'b' ? parsed.defaultSide : 'random';
-    return { showCoordinates: parsed.showCoordinates !== false, defaultSide: side };
+    const theme: ThemeMode = parsed.theme === 'dark' ? 'dark' : 'light';
+    return {
+      showCoordinates: parsed.showCoordinates !== false,
+      defaultSide: side,
+      theme,
+      animations: parsed.animations !== false,
+    };
   } catch {
-    return { showCoordinates: true, defaultSide: 'random' };
+    return { showCoordinates: true, defaultSide: 'random', theme: 'light', animations: true };
   }
 }
 
-function savePrefs(prefs: { showCoordinates: boolean; defaultSide: SidePreference }) {
+function savePrefs(prefs: AppPrefs) {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* */ }
 }
 
@@ -661,7 +674,7 @@ function AppInner() {
     notify('Ник сохранён для вашего IP');
   }, [nicknameInput, profile, notify]);
 
-  const updatePrefs = useCallback((patch: Partial<{ showCoordinates: boolean; defaultSide: SidePreference }>) => {
+  const updatePrefs = useCallback((patch: Partial<AppPrefs>) => {
     setPrefs(prev => {
       const next = { ...prev, ...patch };
       savePrefs(next);
@@ -669,6 +682,10 @@ function AppInner() {
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = prefs.theme;
+  }, [prefs.theme]);
 
   const copyInvite = useCallback(() => {
     if (!effectiveRoom) return;
@@ -791,6 +808,14 @@ function AppInner() {
           )}
 
           <button
+            className="btn btn--secondary btn--icon"
+            onClick={() => updatePrefs({ theme: prefs.theme === 'dark' ? 'light' : 'dark' })}
+            title={prefs.theme === 'dark' ? 'Светлая тема' : 'Ночная тема'}
+            aria-label={prefs.theme === 'dark' ? 'Светлая тема' : 'Ночная тема'}
+          >
+            {prefs.theme === 'dark' ? '☀️' : '🌙'}
+          </button>
+          <button
             className="btn btn--secondary btn--settings"
             onClick={() => setShowSettingsModal(true)}
             title={serverTitle}
@@ -835,6 +860,7 @@ function AppInner() {
                   playerColor={playerColor}
                   lastMove={lastMove}
                   coordinates={prefs.showCoordinates}
+                  animations={prefs.animations}
                 />
 
                 {reviewIndex >= 0 && (
@@ -926,7 +952,12 @@ function AppInner() {
             <div className="right-column">
               <div className="card">
                 <div className="status-bar">
-                  <div className="status-bar__live">
+                  <button
+                    type="button"
+                    className="status-bar__live status-bar__live--btn"
+                    onClick={() => setShowSettingsModal(true)}
+                    title="Открыть настройки сервера синхронизации"
+                  >
                     <span className={`status-bar__dot ${
                       wsStatus === 'connecting' ? 'status-bar__dot--wait'
                         : wsStatus !== 'connected' ? 'status-bar__dot--off'
@@ -939,7 +970,8 @@ function AppInner() {
                           ? (effectiveRoom?.status === 'waiting' ? 'ОЖИДАНИЕ' : 'LIVE')
                           : 'ЛОКАЛЬНО'}
                     </span>
-                  </div>
+                    <span className="status-bar__gear">⚙</span>
+                  </button>
                   <div className="status-bar__room" onClick={copyInvite} title="Скопировать ссылку-приглашение">
                     {isOnline ? effectiveRoom?.code : 'Локальная'}
                   </div>
@@ -1057,6 +1089,10 @@ function AppInner() {
           onSaveNickname={handleSaveNickname}
           showCoordinates={prefs.showCoordinates}
           onToggleCoordinates={v => updatePrefs({ showCoordinates: v })}
+          animations={prefs.animations}
+          onToggleAnimations={v => updatePrefs({ animations: v })}
+          theme={prefs.theme}
+          onChangeTheme={t => updatePrefs({ theme: t })}
           defaultSide={prefs.defaultSide}
           onChangeDefaultSide={s => updatePrefs({ defaultSide: s })}
         />
