@@ -178,21 +178,30 @@ function publicPlayer(p) {
   };
 }
 
-/** Active player based on chess turn and move count:
- *  1v1: player holding the side to move.
- *  2v2: seats alternate within the side to move (W1, B1, W2, B2, ...). */
+const TEAM_TURN_ORDER = [
+  { side: 'w', seat: 0 }, // White 1
+  { side: 'b', seat: 0 }, // Black 1
+  { side: 'w', seat: 1 }, // White 2
+  { side: 'b', seat: 1 }, // Black 2
+];
+
+/** Active player based on the exact rotation W1 -> B1 -> W2 -> B2. */
 function getActivePlayer(room) {
-  const side = room.game.turn();
-  const candidates = room.players
-    .filter(p => p.side === side)
-    .sort((a, b) => a.seat - b.seat);
-  if (candidates.length === 0) return null;
-  const turnOnSide = Math.floor(room.moves.length / 2);
-  return candidates[turnOnSide % candidates.length];
+  const ply = room.moves.length;
+  if (room.mode === '1v1') {
+    const side = room.game.turn();
+    return room.players.find(p => p.side === side) || null;
+  }
+  const expected = TEAM_TURN_ORDER[ply % 4];
+  if (!TEAM_TURN_ORDER.every(slot => room.players.some(p => p.side === slot.side && p.seat === slot.seat))) return null;
+  return room.players.find(p => p.side === expected.side && p.seat === expected.seat) || null;
 }
 
 function roomStatus(room) {
   if (room.result) return 'finished';
+  if (room.mode === '2v2') {
+    return TEAM_TURN_ORDER.every(slot => room.players.some(p => p.side === slot.side && p.seat === slot.seat)) ? 'playing' : 'waiting';
+  }
   const hasWhite = room.players.some(p => p.side === 'w');
   const hasBlack = room.players.some(p => p.side === 'b');
   return hasWhite && hasBlack ? 'playing' : 'waiting';
@@ -212,6 +221,8 @@ function serializeRoom(room, recipientId = null) {
     timers: room.timers,
     status: roomStatus(room),
     result: room.result,
+    reason: room.reason || null,
+    drawOffers: room.drawOffers || [],
     botOwnerId: room.botOwnerId,
     createdAt: room.createdAt,
   };
@@ -225,6 +236,13 @@ function broadcast(room, msg) {
   const payload = JSON.stringify(msg);
   for (const p of room.players) {
     if (p.connected && p.ws && p.ws.readyState === 1) p.ws.send(payload);
+  }
+}
+
+function broadcastTeam(room, side, msg) {
+  const payload = JSON.stringify(msg);
+  for (const p of room.players) {
+    if (p.side === side && p.connected && p.ws && p.ws.readyState === 1) p.ws.send(payload);
   }
 }
 
@@ -284,6 +302,11 @@ setInterval(() => {
     const idx = teamOfSide(active.side);
     if (room.timers[idx] > 0) {
       room.timers[idx] = Math.max(0, room.timers[idx] - 1);
+      broadcast(room, {
+        type: 'timers_updated',
+        timers: room.timers,
+        activePlayerId: active.id,
+      });
       if (room.timers[idx] === 0) {
         room.result = teamOfSide(active.side) === 0 ? 'black_wins' : 'white_wins';
         room.reason = 'timeout';
@@ -351,13 +374,19 @@ wss.on('connection', (ws, req) => {
             timers: [initial, initial],
             result: null,
             reason: null,
+            drawOffers: [],
             botOwnerId: null,
             createdAt: Date.now(),
           };
 
           const me = makePlayer(account);
           me.isAdmin = true;
-          assignFreeSlot(room, me);
+          if (msg.preferredColor === 'w' || msg.preferredColor === 'b') {
+            me.side = msg.preferredColor;
+            me.seat = 0;
+          } else {
+            assignFreeSlot(room, me);
+          }
           me.ws = ws;
           room.players.push(me);
 
@@ -469,6 +498,8 @@ wss.on('connection', (ws, req) => {
             to: move.to,
             color: move.color,
             playerId: active.id,
+            captured: move.captured || undefined,
+            promotion: move.promotion || undefined,
           };
           room.moves.push(record);
 
@@ -499,6 +530,9 @@ wss.on('connection', (ws, req) => {
             result,
             reason,
           });
+          // Tactical notes belong to the moving team and expire with the move.
+          broadcastTeam(room, move.color, { type: 'arrows_cleared', teamId: teamOfSide(move.color) });
+          room.drawOffers = [];
           if (result) broadcastState(room, 'room_state');
           break;
         }
@@ -556,12 +590,9 @@ wss.on('connection', (ws, req) => {
             teamId: me.side ? teamOfSide(me.side) : null,
             timestamp: Date.now(),
           };
-          if (isTeamChat && me.side) {
-            for (const p of room.players) {
-              if (p.side === me.side && p.connected && p.ws?.readyState === 1) {
-                send(p.ws, payload);
-              }
-            }
+          if (isTeamChat) {
+            if (!me.side) break;
+            broadcastTeam(room, me.side, payload);
           } else {
             broadcast(room, payload);
           }
@@ -572,17 +603,24 @@ wss.on('connection', (ws, req) => {
           const session = ws.session;
           const room = session && rooms.get(session.roomId);
           const me = room?.players.find(p => p.id === session.playerId);
-          if (!room || !me || !me.side) break;
+          if (!room || !me?.side || room.result) break;
+          const active = getActivePlayer(room);
+          // Notes are a team tactic, not a way to move out of turn.
+          if (!active || active.side !== me.side) break;
+          const from = String(msg.from || '').toLowerCase();
+          const to = String(msg.to || '').toLowerCase();
+          const squarePattern = /^[a-h][1-8]$/;
+          if (!squarePattern.test(from) || !squarePattern.test(to)) break;
           const payload = {
             type: 'arrow_drawn',
-            from: String(msg.from || ''),
-            to: String(msg.to || ''),
-            color: String(msg.color || '#4F46E5'),
+            from,
+            to,
+            color: String(msg.color || '#4F46E5').slice(0, 30),
             teamId: teamOfSide(me.side),
           };
-          for (const p of room.players) {
-            if (p.side === me.side && p.connected && p.ws?.readyState === 1) p.ws.send(JSON.stringify(payload));
-          }
+          // Only players on the same side receive the payload. Opponents never
+          // see private teammate arrows.
+          broadcastTeam(room, me.side, payload);
           break;
         }
 
@@ -591,8 +629,51 @@ wss.on('connection', (ws, req) => {
           const room = session && rooms.get(session.roomId);
           const me = room?.players.find(p => p.id === session.playerId);
           if (room && me?.side) {
-            broadcast(room, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
+            broadcastTeam(room, me.side, { type: 'arrows_cleared', teamId: teamOfSide(me.side) });
           }
+          break;
+        }
+
+        case 'offer_draw': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me?.side || room.result || roomStatus(room) !== 'playing') break;
+          room.drawOffers = room.drawOffers || [];
+          if (!room.drawOffers.includes(me.id)) room.drawOffers.push(me.id);
+          broadcast(room, {
+            type: 'draw_offered',
+            playerId: me.id,
+            playerName: me.name,
+            teamId: teamOfSide(me.side),
+          });
+          broadcastState(room, 'room_state');
+          break;
+        }
+
+        case 'accept_draw': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me?.side || room.result || !(room.drawOffers || []).some(id => id !== me.id)) break;
+          room.result = 'draw';
+          room.reason = 'agreement';
+          room.drawOffers = [];
+          broadcast(room, { type: 'game_over', result: 'draw', reason: 'agreement' });
+          broadcastState(room, 'room_state');
+          break;
+        }
+
+        case 'resign': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me?.side || room.result) break;
+          room.result = me.side === 'w' ? 'black_wins' : 'white_wins';
+          room.reason = 'resignation';
+          room.drawOffers = [];
+          broadcast(room, { type: 'game_over', result: room.result, reason: 'resignation' });
+          broadcastState(room, 'room_state');
           break;
         }
       }

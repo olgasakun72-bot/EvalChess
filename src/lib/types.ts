@@ -45,6 +45,8 @@ export interface RoomState {
   timers: number[];
   status: 'waiting' | 'playing' | 'finished';
   result: string | null;
+  reason?: string | null;
+  drawOffers?: string[];
   botOwnerId?: string | null;
   createdAt: number;
 }
@@ -55,6 +57,8 @@ export interface ServerMove {
   to: string;
   color: PieceColor;
   playerId: string;
+  captured?: string;
+  promotion?: string;
 }
 
 export interface MoveRecord {
@@ -63,10 +67,25 @@ export interface MoveRecord {
   to: string;
   color: PieceColor;
   playerIndex: number;
+  playerId?: string;
+  id?: string;
+  captured?: string;
+  movedPiece?: string;
+  promotion?: string;
+  /** Evaluation after the move, in centipawns from White's perspective. */
   evaluation: number | null;
+  /** Evaluation before the move, in centipawns from White's perspective. */
+  evalBefore?: number | null;
+  /** Best move for the position before this move (UCI). */
   bestMove: string | null;
+  /** Best move for the position after this move (UCI). */
+  nextBestMove?: string | null;
   cpLoss: number | null;
   classification: MoveClassification;
+  /** Positions before/after this move, useful for replay and mistake review. */
+  beforeFen?: string;
+  fen?: string;
+  accuracy?: number;
 }
 
 export interface Arrow {
@@ -97,6 +116,8 @@ export interface ArchivedGame {
   pgn: string;
   moves: MoveRecord[];
   accuracy: Record<string, number>;
+  initialFen?: string;
+  resultReason?: string;
 }
 
 export interface EvalState {
@@ -104,4 +125,14 @@ export interface EvalState {
   bestMove: string;
   depth: number;
   mate: number | null;
+  /** True while the Web Worker is refining the current position. */
+  loading?: boolean;
+  /** False when the lightweight chess.js fallback is being displayed. */
+  engine?: boolean;
+}
+
+export interface Premove {
+  from: string;
+  to: string;
+  promotion?: string;
 }

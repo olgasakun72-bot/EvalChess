@@ -6,7 +6,7 @@ export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 export type WsMessage =
   | { type: 'update_profile'; name: string }
-  | { type: 'create_room'; mode: GameMode; timeControl: string }
+  | { type: 'create_room'; mode: GameMode; timeControl: string; preferredColor?: PieceColor }
   | { type: 'join_room'; roomId: string; playerId?: string }
   | { type: 'leave_room' }
   | { type: 'enable_bot' }
@@ -14,7 +14,10 @@ export type WsMessage =
   | { type: 'assign_players'; assignments: { playerId: string; side: PieceColor; seat: number }[] }
   | { type: 'chat_message'; text: string; teamChat: boolean }
   | { type: 'draw_arrow'; from: string; to: string; color: string }
-  | { type: 'clear_arrows' };
+  | { type: 'clear_arrows' }
+  | { type: 'offer_draw' }
+  | { type: 'accept_draw' }
+  | { type: 'resign' };
 
 export type WsResponse =
   | { type: 'profile'; name: string; color: string }
@@ -27,6 +30,8 @@ export type WsResponse =
       to: string;
       color: PieceColor;
       playerId: string;
+      captured?: string;
+      promotion?: string;
       fen: string;
       moves: ServerMove[];
       activePlayerId: string | null;
@@ -48,6 +53,8 @@ export type WsResponse =
     }
   | { type: 'arrow_drawn'; from: string; to: string; color: string; teamId: number }
   | { type: 'arrows_cleared'; teamId: number }
+  | { type: 'timers_updated'; timers: number[]; activePlayerId: string | null }
+  | { type: 'draw_offered'; playerId: string; playerName: string; teamId: number | null }
   | { type: 'game_over'; result: string; reason: string }
   | { type: 'error'; message: string };
 

@@ -1,39 +1,30 @@
 import { formatEval, evalToPercent } from '../lib/evaluation';
 import type { EvalState } from '../lib/types';
 
-interface EvalBarProps {
+interface EvalSectionProps {
   eval: EvalState | null;
+  accuracy?: number;
 }
 
-export default function EvalSection({ eval: evalState }: EvalBarProps) {
+export default function EvalSection({ eval: evalState, accuracy }: EvalSectionProps) {
   if (!evalState) {
     return (
       <div className="eval-section">
-        <div className="eval-section__header">
-          <span className="eval-section__label">Оценка позиции</span>
-        </div>
-        <div className="eval-bar">
-          <div className="eval-bar__fill" style={{ width: '50%' }} />
-        </div>
-        <div style={{ fontSize: 13, color: '#6B7280', marginTop: 10 }}>
-          Анализ позиции…
-        </div>
+        <div className="eval-section__header"><span className="eval-section__label">Оценка позиции</span></div>
+        <div className="eval-bar"><div className="eval-bar__fill" style={{ width: '50%' }} /></div>
+        <div className="eval-section__loading">Анализ позиции…</div>
       </div>
     );
   }
 
   const pct = evalToPercent(evalState.score);
-  const formatted = formatEval(evalState.score, evalState.mate);
-
   return (
     <div className="eval-section">
       <div className="eval-section__header">
         <span className="eval-section__label">Оценка позиции</span>
-        <span className="eval-section__value" style={{ color: evalState.score >= 0 ? '#1A1D23' : '#6B7280' }}>
-          {formatted}
-        </span>
+        <span key={`${evalState.score}-${evalState.mate ?? 'cp'}`} className="eval-section__value">{formatEval(evalState.score, evalState.mate)}</span>
       </div>
-      <div className="eval-bar">
+      <div className="eval-bar" title="Белые — слева, чёрные — справа">
         <div className="eval-bar__fill" style={{ width: `${pct}%` }} />
       </div>
       <div className="eval-section__best">
@@ -43,11 +34,15 @@ export default function EvalSection({ eval: evalState }: EvalBarProps) {
       <div className="eval-section__accuracy">
         <div className="eval-section__acc-item">
           <div className="eval-section__acc-label">Глубина</div>
-          <div className="eval-section__acc-value">{evalState.depth}</div>
+          <div className="eval-section__acc-value">{evalState.depth || '—'}</div>
         </div>
         <div className="eval-section__acc-item">
-          <div className="eval-section__acc-label">Точность</div>
-          <div className="eval-section__acc-value">{Math.max(0, 100 - Math.abs(evalState.score) / 10).toFixed(0)}%</div>
+          <div className="player-card__rating">{accuracy === undefined ? 'Точность' : 'Точность'}</div>
+          <div className="eval-section__acc-value">{accuracy === undefined ? '—' : `${accuracy}%`}</div>
+        </div>
+        <div className="eval-section__acc-item">
+          <div className="eval-section__acc-label">Движок</div>
+          <div className="eval-section__acc-value">{evalState.loading ? '…' : evalState.engine === false ? 'fallback' : 'Stockfish'}</div>
         </div>
       </div>
     </div>

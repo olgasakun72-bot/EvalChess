@@ -6,38 +6,25 @@ interface ProfileCardProps {
 }
 
 export default function ProfileCard({ profile, onLogout }: ProfileCardProps) {
-  const winRate = profile.games_played > 0 
-    ? Math.round((profile.games_won / profile.games_played) * 100) 
-    : 0;
+  const hasGames = typeof profile.games_played === 'number';
+  const winRate = hasGames && profile.games_played! > 0
+    ? Math.round(((profile.games_won || 0) / profile.games_played!) * 100)
+    : null;
+  const initials = profile.username.split(/\s+/).filter(Boolean).map(part => part[0]).join('').slice(0, 2).toUpperCase() || '?';
 
   return (
-    <div style={{ 
-      display: 'flex', alignItems: 'center', gap: 12, padding: '10px 16px', 
-      background: 'var(--card)', borderRadius: 12, boxShadow: 'var(--shadow-sm)' 
-    }}>
-      <div style={{
-        width: 36, height: 36, borderRadius: '50%', background: 'linear-gradient(135deg, #4F46E5, #7C3AED)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontWeight: 700, fontSize: 14
-      }}>
-        {profile.username.slice(0, 2).toUpperCase()}
-      </div>
-      <div style={{ flex: 1 }}>
-        <div style={{ fontWeight: 600, fontSize: 14 }}>{profile.username}</div>
-        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-          Рейтинг: <strong style={{ color: 'var(--accent)' }}>{profile.rating}</strong>
+    <div className="profile-card">
+      <div className="profile-card__avatar" aria-hidden="true">{initials}</div>
+      <div className="profile-card__info">
+        <div className="profile-card__name">{profile.username}</div>
+        <div className="profile-card__email">{profile.email || 'Email не указан'}</div>
+        <div className="profile-card__stats">
+          {typeof profile.rating === 'number' && <span>Рейтинг: <strong>{profile.rating}</strong></span>}
+          {hasGames && <span>Игр: {profile.games_played}</span>}
+          {winRate !== null && <span>Побед: {winRate}%</span>}
         </div>
       </div>
-      <div style={{ textAlign: 'right', fontSize: 11, color: 'var(--text-muted)' }}>
-        <div>Игр: {profile.games_played}</div>
-        <div>Побед: {winRate}%</div>
-      </div>
-      <button 
-        className="btn btn--sm btn--ghost"
-        onClick={onLogout}
-        style={{ padding: '4px 8px', fontSize: 11 }}
-      >
-        Выйти
-      </button>
+      <button type="button" className="btn btn--sm btn--ghost profile-card__logout" onClick={onLogout}>Выйти</button>
     </div>
   );
 }

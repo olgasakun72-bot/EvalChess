@@ -4,6 +4,7 @@ import type { GameMode } from '../lib/types';
 interface NewGameModalProps {
   onClose: () => void;
   onCreate: (settings: GameSettings) => void;
+  error?: string;
 }
 
 export type BotLevel = 'easy' | 'medium' | 'hard';
@@ -19,7 +20,7 @@ export interface GameSettings {
   color: PlayerColor;
 }
 
-export default function NewGameModal({ onClose, onCreate }: NewGameModalProps) {
+export default function NewGameModal({ onClose, onCreate, error }: NewGameModalProps) {
   const [mode, setMode] = useState<GameMode>('1v1');
   const [opponent, setOpponent] = useState<Opponent>('bot');
   const [botLevel, setBotLevel] = useState<BotLevel>('medium');
@@ -129,6 +130,7 @@ export default function NewGameModal({ onClose, onCreate }: NewGameModalProps) {
           </div>
         </div>
 
+        {error && <div className="modal__error" role="alert">{error}</div>}
         <div className="modal__footer">
           <button className="btn btn--secondary" onClick={onClose}>Отмена</button>
           <button className="btn btn--primary" onClick={handleCreate}>Создать партию</button>

@@ -7,53 +7,49 @@ interface MovesListProps {
   onMoveClick: (index: number) => void;
 }
 
-export default function MovesList({ moves, activeMoveIndex, onMoveClick }: MovesListProps) {
-  // Group moves by pairs (white, black)
-  const movePairs: { number: number; white?: MoveRecord; black?: MoveRecord; whiteIdx?: number; blackIdx?: number }[] = [];
-  
-  for (let i = 0; i < moves.length; i++) {
-    const pairIndex = Math.floor(i / 2);
-    if (!movePairs[pairIndex]) {
-      movePairs[pairIndex] = { number: pairIndex + 1 };
-    }
-    if (i % 2 === 0) {
-      movePairs[pairIndex].white = moves[i];
-      movePairs[pairIndex].whiteIdx = i;
-    } else {
-      movePairs[pairIndex].black = moves[i];
-      movePairs[pairIndex].blackIdx = i;
-    }
-  }
+interface MovePair { number: number; white?: { move: MoveRecord; index: number }; black?: { move: MoveRecord; index: number } }
 
-  const renderMove = (move: MoveRecord | undefined, idx: number | undefined) => {
-    if (!move || idx === undefined) return <div className="moves-panel__move" />;
-    
+export default function MovesList({ moves, activeMoveIndex, onMoveClick }: MovesListProps) {
+  const pairs: MovePair[] = [];
+  moves.forEach((move, index) => {
+    let pair = pairs[pairs.length - 1];
+    if (move.color === 'w' || !pair || pair.white) {
+      pair = { number: pairs.length + 1 };
+      pairs.push(pair);
+    }
+    if (move.color === 'w') pair.white = { move, index };
+    else pair.black = { move, index };
+  });
+
+  const renderMove = (entry?: { move: MoveRecord; index: number }) => {
+    if (!entry) return <div className="moves-panel__move" />;
+    const { move, index } = entry;
     return (
-      <div 
-        className={`moves-panel__move ${activeMoveIndex === idx ? 'moves-panel__move--active' : ''}`}
-        onClick={() => onMoveClick(idx)}
+      <button
+        key={`${move.id || index}-${move.san}`}
+        type="button"
+        className={`moves-panel__move ${activeMoveIndex === index ? 'moves-panel__move--active' : ''}`}
+        onClick={() => onMoveClick(index)}
+        title={move.cpLoss === null ? undefined : `Потеря оценки: ${move.cpLoss} centipawn`}
       >
         <span className="moves-panel__san">{move.san}</span>
-        {move.classification && (
-          <span className={`moves-panel__badge ${getBadgeClass(move.classification)}`}>
-            {getBadgeLabel(move.classification)}
-          </span>
-        )}
-      </div>
+        {move.classification && <span className={`moves-panel__badge ${getBadgeClass(move.classification)}`}>{getBadgeLabel(move.classification)}</span>}
+      </button>
     );
   };
 
   return (
     <div className="moves-panel">
       <div className="moves-panel__grid">
-        {movePairs.map((pair) => (
+        {pairs.map(pair => (
           <div key={pair.number} style={{ display: 'contents' }}>
             <div className="moves-panel__number">{pair.number}.</div>
-            {renderMove(pair.white, pair.whiteIdx)}
-            {renderMove(pair.black, pair.blackIdx)}
+            {renderMove(pair.white)}
+            {renderMove(pair.black)}
           </div>
         ))}
       </div>
+      {moves.length === 0 && <div className="moves-panel__empty">Ходы появятся здесь</div>}
     </div>
   );
 }

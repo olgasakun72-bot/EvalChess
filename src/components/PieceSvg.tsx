@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import {
   PIECE_FILL,
   PIECE_STROKE,
@@ -9,10 +10,11 @@ interface PieceSvgProps {
   color: string;
   type: string;
   className?: string;
+  style?: CSSProperties;
 }
 
 /** Renders a chess piece as a crisp inline SVG on both light and dark squares. */
-export default function PieceSvg({ color, type, className }: PieceSvgProps) {
+export default function PieceSvg({ color, type, className, style }: PieceSvgProps) {
   const geom = getPieceGeometry(color, type);
   if (!geom) return null;
 
@@ -26,6 +28,7 @@ export default function PieceSvg({ color, type, className }: PieceSvgProps) {
       xmlns="http://www.w3.org/2000/svg"
       role="img"
       aria-label={getPieceLabel({ color, type } as any)}
+      style={style}
     >
       {geom.body.map((d, i) => (
         <path

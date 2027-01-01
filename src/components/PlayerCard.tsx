@@ -7,36 +7,45 @@ interface PlayerCardProps {
   timer: number;
   position: 'top' | 'bottom';
   captured?: string[];
+  materialDiff?: number;
+  isMe?: boolean;
+  teamLabel?: string;
+  seatLabel?: string;
+  displayName?: string;
+  tone?: 'orange' | 'blue';
 }
 
 function formatTimer(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
+  const safe = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export default function PlayerCard({ player, isActive, timer, position, captured = [] }: PlayerCardProps) {
-  const initials = player.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
-  const isBlue = player.color === 'blue';
+export default function PlayerCard({
+  player, isActive, timer, position, captured = [], materialDiff = 0,
+  isMe = false, teamLabel, seatLabel, displayName, tone: toneProp,
+}: PlayerCardProps) {
+  const initials = player.name.split(/\s+/).filter(Boolean).map(part => part[0]).join('').slice(0, 2).toUpperCase() || '?';
+  const tone = toneProp || (position === 'bottom' ? 'orange' : 'blue');
+  const label = teamLabel || (player.side === 'w' ? 'Оранжевые' : player.side === 'b' ? 'Синие' : 'Ожидание');
+  const name = displayName || (isMe ? 'Вы' : player.name);
 
   return (
     <div className={`card player-card ${isActive ? 'player-card--active' : ''} ${position === 'bottom' ? 'player-card--bottom' : ''}`}>
-      <div
-        className={`player-card__avatar ${isBlue ? 'player-card__avatar--blue' : 'player-card__avatar--orange'}`}
-      >
+      <div className={`player-card__avatar player-card__avatar--${tone}`}>
         {initials}
       </div>
       <div className="player-card__info">
         <div className="player-card__name">
-          <span>{player.name}</span>
-          <span className={`player-card__badge ${isBlue ? 'player-card__badge--blue' : 'player-card__badge--orange'}`}>
-            {isBlue ? 'Синие' : 'Оранжевые'}
-          </span>
+          <span className="player-card__name-text" title={player.name}>{name} <span className="player-card__dot" aria-hidden="true">•</span> </span>
+          <span className={`player-card__badge player-card__badge--${tone}`}>{label}</span>
+          {seatLabel && <span className="player-card__seat">{seatLabel}</span>}
         </div>
-        <div className="player-card__rating">Рейтинг: {player.rating}</div>
-        {captured.length > 0 && (
-          <CapturedPieces pieces={captured} />
-        )}
+        <div className="player-card__rating">
+          {player.name !== name ? `${player.name} · ` : ''}{typeof player.rating === 'number' ? `Рейтинг: ${player.rating}` : player.connected ? 'Онлайн' : 'Отключён'}
+        </div>
+        <CapturedPieces pieces={captured} materialDiff={materialDiff} />
       </div>
       <div className={`player-card__timer ${isActive ? 'player-card__timer--active' : ''}`}>
         {formatTimer(timer)}

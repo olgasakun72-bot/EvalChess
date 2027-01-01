@@ -1,18 +1,24 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
-import type { Chess, Square as ChessJsSquare } from 'chess.js';
+import { useState, useCallback, useEffect, useRef, useId, type MouseEvent as ReactMouseEvent, type CSSProperties } from 'react';
+import { Chess, type Square as ChessJsSquare } from 'chess.js';
 import PieceSvg from './PieceSvg';
-import type { Arrow, PieceType } from '../lib/types';
+import type { Arrow, PieceType, Premove } from '../lib/types';
 
 interface ChessBoardProps {
   game: Chess;
-  onMove: (from: string, to: string, promotion?: string) => void | boolean;
+  onMove: (from: string, to: string, promotion?: string) => unknown;
   disabled?: boolean;
   arrows?: Arrow[];
   onArrowDraw?: (from: string, to: string) => void;
-  /** Which color is at the bottom of the board */
+  arrowsEnabled?: boolean;
+  /** Which color is at the bottom of the board. */
   playerColor?: 'w' | 'b';
   lastMove?: { from: string; to: string } | null;
   coordinates?: boolean;
+  /** Color controlled by the local player, used for pre-moves. */
+  myColor?: 'w' | 'b';
+  premoveEnabled?: boolean;
+  premove?: Premove | null;
+  onPremove?: (premove: Premove) => void;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -24,6 +30,11 @@ const PROMOTIONS: { type: PieceType; label: string }[] = [
   { type: 'n', label: 'Конь' },
 ];
 
+interface DragCandidate { sq: string; startX: number; startY: number }
+interface DragVisual extends DragCandidate { x: number; y: number; active: boolean }
+interface ArrowCandidate { from: string; startX: number; startY: number }
+interface ArrowVisual extends ArrowCandidate { x: number; y: number; active: boolean }
+
 function arrowMarker(id: string, color: string) {
   return (
     <marker key={id} id={id} markerWidth="0.35" markerHeight="0.35" refX="0.15" refY="0.15" orient="auto">
@@ -33,29 +44,38 @@ function arrowMarker(id: string, color: string) {
 }
 
 export default function ChessBoard({
-  game, onMove, disabled = false, arrows = [], onArrowDraw,
-  playerColor = 'w', lastMove, coordinates = true,
+  game, onMove, disabled = false, arrows = [], onArrowDraw, arrowsEnabled = false,
+  playerColor = 'w', lastMove, coordinates = true, myColor = 'w',
+  premoveEnabled = false, premove = null, onPremove,
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
-  const [dragPiece, setDragPiece] = useState<{ sq: string; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
-  const [dragOver, setDragOver] = useState<string | null>(null);
-  const [arrowStart, setArrowStart] = useState<string | null>(null);
-  const [mousePos, setMousePos] = useState<{ x: number; y: number } | null>(null);
-  const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string } | null>(null);
+  const [dragCandidate, setDragCandidate] = useState<DragCandidate | null>(null);
+  const [dragVisual, setDragVisual] = useState<DragVisual | null>(null);
+  const [arrowCandidate, setArrowCandidate] = useState<ArrowCandidate | null>(null);
+  const [arrowVisual, setArrowVisual] = useState<ArrowVisual | null>(null);
+  const [pendingPromotion, setPendingPromotion] = useState<{ from: string; to: string; premove: boolean } | null>(null);
+  const [capturedGhost, setCapturedGhost] = useState<{ sq: string; color: 'w' | 'b'; type: PieceType; key: number } | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const suppressClickRef = useRef(false);
+  const dragRef = useRef<DragVisual | null>(null);
+  const arrowRef = useRef<ArrowVisual | null>(null);
+  const previousBoardRef = useRef(game.board());
+  const ghostKeyRef = useRef(0);
+  const reactId = useId().replace(/:/g, '');
   const flipped = playerColor === 'b';
 
   const board = game.board();
   const turn = game.turn();
   const inCheck = game.inCheck();
+  const isPremoveInteraction = Boolean(disabled && premoveEnabled && onPremove && myColor && turn !== myColor);
+  const selectableColor = isPremoveInteraction ? myColor : turn;
   let kingSquare: string | null = null;
   if (inCheck) {
     outer: for (let r = 0; r < 8; r++) {
       for (let c = 0; c < 8; c++) {
-        const p = board[r][c];
-        if (p && p.type === 'k' && p.color === turn) {
+        const piece = board[r][c];
+        if (piece && piece.type === 'k' && piece.color === turn) {
           kingSquare = FILES[c] + RANKS[r];
           break outer;
         }
@@ -63,18 +83,13 @@ export default function ChessBoard({
     }
   }
 
-  const coordToSq = (row: number, col: number) => FILES[col] + RANKS[row];
-  const sqToVisualCoord = (sq: string) => {
+  const coordToSq = useCallback((row: number, col: number) => FILES[col] + RANKS[row], []);
+  const sqToVisualCoord = useCallback((sq: string) => {
     const row = RANKS.indexOf(sq[1]);
     const col = FILES.indexOf(sq[0]);
     return flipped ? { row: 7 - row, col: 7 - col } : { row, col };
-  };
-
-  const getLegalMovesFrom = (sq: string): string[] => {
-    try {
-      return game.moves({ square: sq as ChessJsSquare, verbose: true }).map(m => m.to);
-    } catch { return []; }
-  };
+  }, [flipped]);
+  const sqToBoardCoord = useCallback((sq: string) => ({ row: RANKS.indexOf(sq[1]), col: FILES.indexOf(sq[0]) }), []);
 
   const getSquareFromClient = useCallback((clientX: number, clientY: number): string | null => {
     if (!boardRef.current) return null;
@@ -87,134 +102,196 @@ export default function ChessBoard({
     const row = flipped ? 7 - visualRow : visualRow;
     const col = flipped ? 7 - visualCol : visualCol;
     return coordToSq(row, col);
-  }, [flipped]);
+  }, [flipped, coordToSq]);
+
+  const getLegalMovesFrom = useCallback((sq: string, forPremove = isPremoveInteraction): string[] => {
+    try {
+      if (!forPremove) return game.moves({ square: sq as ChessJsSquare, verbose: true }).map(move => move.to);
+      // chess.js generates moves for the side to move.  Switch only the FEN
+      // turn field to inspect what the local player could play next.
+      const parts = game.fen().split(' ');
+      parts[1] = myColor;
+      const premoveGame = new Chess(parts.join(' '));
+      return premoveGame.moves({ square: sq as ChessJsSquare, verbose: true }).map(move => move.to);
+    } catch {
+      return [];
+    }
+  }, [game, isPremoveInteraction, myColor]);
 
   const clearSelection = useCallback(() => {
     setSelected(null);
     setLegalMoves([]);
-    setDragPiece(null);
-    setDragOver(null);
-    setMousePos(null);
+    setDragCandidate(null);
+    setDragVisual(null);
+    dragRef.current = null;
   }, []);
 
-  // Clear selection whenever the board position changes (e.g. opponent move)
   useEffect(() => {
     clearSelection();
     setPendingPromotion(null);
+    setArrowCandidate(null);
+    setArrowVisual(null);
+    arrowRef.current = null;
   }, [game.fen(), clearSelection]);
+
+  // Keep a short-lived ghost of a captured piece so its fade-out is visible.
+  useEffect(() => {
+    const previous = previousBoardRef.current;
+    const current = game.board();
+    if (lastMove) {
+      const { row, col } = sqToBoardCoord(lastMove.to);
+      const oldPiece = previous?.[row]?.[col];
+      const newPiece = current[row]?.[col];
+      if (oldPiece && (!newPiece || newPiece.color !== oldPiece.color || newPiece.type !== oldPiece.type)) {
+        ghostKeyRef.current += 1;
+        setCapturedGhost({ sq: lastMove.to, color: oldPiece.color, type: oldPiece.type, key: ghostKeyRef.current });
+      }
+    }
+    previousBoardRef.current = current;
+  }, [game.fen(), lastMove?.from, lastMove?.to, sqToBoardCoord]);
+
+  useEffect(() => {
+    if (!capturedGhost) return;
+    const timer = window.setTimeout(() => setCapturedGhost(null), 120);
+    return () => window.clearTimeout(timer);
+  }, [capturedGhost]);
+
+  const executeMove = useCallback((from: string, to: string, promotion?: string, premove = isPremoveInteraction) => {
+    if (premove) onPremove?.({ from, to, promotion });
+    else onMove(from, to, promotion);
+    clearSelection();
+  }, [isPremoveInteraction, onPremove, onMove, clearSelection]);
 
   const attemptMove = useCallback((from: string, to: string) => {
     const piece = game.get(from as ChessJsSquare);
     if (piece?.type === 'p' && (to[1] === '1' || to[1] === '8')) {
-      setPendingPromotion({ from, to });
+      setPendingPromotion({ from, to, premove: isPremoveInteraction });
       return;
     }
-    onMove(from, to);
-  }, [game, onMove]);
+    executeMove(from, to, undefined, isPremoveInteraction);
+  }, [game, executeMove, isPremoveInteraction]);
+
+  const canSelectSquare = useCallback((sq: string) => {
+    if (disabled && !isPremoveInteraction) return false;
+    const piece = game.get(sq as ChessJsSquare);
+    return Boolean(piece && piece.color === selectableColor);
+  }, [disabled, isPremoveInteraction, game, selectableColor]);
 
   const handleSquareClick = useCallback((row: number, col: number) => {
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
     }
-    if (disabled || pendingPromotion) return;
+    if (pendingPromotion || (disabled && !isPremoveInteraction)) return;
     const sq = coordToSq(row, col);
-    const piece = board[row][col];
-
     if (selected) {
       if (selected === sq) {
         clearSelection();
       } else if (legalMoves.includes(sq)) {
         attemptMove(selected, sq);
-        clearSelection();
-      } else if (piece && piece.color === turn) {
+      } else if (canSelectSquare(sq)) {
         setSelected(sq);
         setLegalMoves(getLegalMovesFrom(sq));
       } else {
         clearSelection();
       }
-    } else if (piece && piece.color === turn) {
+    } else if (canSelectSquare(sq)) {
       setSelected(sq);
       setLegalMoves(getLegalMovesFrom(sq));
     }
-  }, [disabled, pendingPromotion, selected, legalMoves, turn, game, board, attemptMove, clearSelection]);
+  }, [pendingPromotion, disabled, isPremoveInteraction, selected, legalMoves, coordToSq, attemptMove, canSelectSquare, getLegalMovesFrom, clearSelection]);
 
-  const handleMouseDown = useCallback((e: React.MouseEvent, row: number, col: number) => {
-    if (disabled || e.button !== 0 || pendingPromotion) return;
-    const piece = board[row][col];
-    if (!piece || piece.color !== turn) return;
+  const handleMouseDown = useCallback((event: ReactMouseEvent, row: number, col: number) => {
     const sq = coordToSq(row, col);
-    setDragPiece({ sq, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false });
-  }, [disabled, pendingPromotion, board, turn]);
+    if (event.button === 2) {
+      event.preventDefault();
+      if (!arrowsEnabled || !onArrowDraw || disabled) return;
+      const visual = { from: sq, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false };
+      arrowRef.current = visual;
+      setArrowCandidate({ from: sq, startX: event.clientX, startY: event.clientY });
+      setArrowVisual(visual);
+      return;
+    }
+    if (event.button !== 0 || pendingPromotion || !canSelectSquare(sq)) return;
+    const visual = { sq, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false };
+    dragRef.current = visual;
+    setDragCandidate({ sq, startX: event.clientX, startY: event.clientY });
+    setDragVisual(visual);
+  }, [coordToSq, arrowsEnabled, onArrowDraw, disabled, pendingPromotion, canSelectSquare]);
 
-  // Global listeners so dragging outside the board still works
+  // Left-button dragging.  A click without movement remains a normal selection.
   useEffect(() => {
-    if (!dragPiece) return;
-
-    const onMouseMove = (e: MouseEvent) => {
-      const dx = e.clientX - dragPiece.startX;
-      const dy = e.clientY - dragPiece.startY;
-      const isActive = dragPiece.active || Math.hypot(dx, dy) > 4;
-      if (isActive && !dragPiece.active) {
-        setSelected(dragPiece.sq);
-        setLegalMoves(getLegalMovesFrom(dragPiece.sq));
-      }
-      setDragPiece(prev => prev ? { ...prev, x: e.clientX, y: e.clientY, active: prev.active || isActive } : null);
-      if (isActive) {
-        setMousePos({ x: e.clientX, y: e.clientY });
-        setDragOver(getSquareFromClient(e.clientX, e.clientY));
+    if (!dragCandidate) return;
+    const onMouseMove = (event: MouseEvent) => {
+      const current = dragRef.current;
+      if (!current) return;
+      const active = current.active || Math.hypot(event.clientX - current.startX, event.clientY - current.startY) > 4;
+      const next = { ...current, x: event.clientX, y: event.clientY, active };
+      dragRef.current = next;
+      setDragVisual(next);
+      if (active) {
+        setSelected(current.sq);
+        setLegalMoves(getLegalMovesFrom(current.sq));
       }
     };
-
-    const onMouseUp = (e: MouseEvent) => {
-      if (dragPiece.active) {
-        const targetSq = getSquareFromClient(e.clientX, e.clientY);
-        const moves = getLegalMovesFrom(dragPiece.sq);
+    const onMouseUp = (event: MouseEvent) => {
+      const current = dragRef.current;
+      if (current?.active) {
+        const target = getSquareFromClient(event.clientX, event.clientY);
+        const moves = getLegalMovesFrom(current.sq);
         suppressClickRef.current = true;
-        if (targetSq && targetSq !== dragPiece.sq && moves.includes(targetSq)) {
-          attemptMove(dragPiece.sq, targetSq);
-        }
+        if (target && target !== current.sq && moves.includes(target)) attemptMove(current.sq, target);
         setSelected(null);
         setLegalMoves([]);
       }
-      setDragPiece(null);
-      setDragOver(null);
-      setMousePos(null);
+      dragRef.current = null;
+      setDragCandidate(null);
+      setDragVisual(null);
     };
-
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     return () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [dragPiece, attemptMove, getSquareFromClient]);
+  }, [dragCandidate, getLegalMovesFrom, getSquareFromClient, attemptMove]);
 
-  const handleContextMenu = useCallback((e: React.MouseEvent, row: number, col: number) => {
-    e.preventDefault();
-    const sq = coordToSq(row, col);
-    if (arrowStart) {
-      if (onArrowDraw && sq !== arrowStart) onArrowDraw(arrowStart, sq);
-      setArrowStart(null);
-      setMousePos(null);
-    } else {
-      setArrowStart(sq);
-    }
-  }, [arrowStart, onArrowDraw]);
-
-  const handleBoardMouseMove = (e: React.MouseEvent) => {
-    if (arrowStart) setMousePos({ x: e.clientX, y: e.clientY });
-  };
+  // Right-button dragging draws an arrow.  A right click without movement
+  // toggles a one-square highlight, which is useful for tactical notes.
+  useEffect(() => {
+    if (!arrowCandidate) return;
+    const onMouseMove = (event: MouseEvent) => {
+      const current = arrowRef.current;
+      if (!current) return;
+      const active = current.active || Math.hypot(event.clientX - current.startX, event.clientY - current.startY) > 4;
+      const next = { ...current, x: event.clientX, y: event.clientY, active };
+      arrowRef.current = next;
+      setArrowVisual(next);
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      const current = arrowRef.current;
+      if (current) {
+        const target = getSquareFromClient(event.clientX, event.clientY) || current.from;
+        onArrowDraw?.(current.from, target);
+      }
+      arrowRef.current = null;
+      setArrowCandidate(null);
+      setArrowVisual(null);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [arrowCandidate, getSquareFromClient, onArrowDraw]);
 
   const rows = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
   const cols = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+  const markerPrefix = `arrow-${reactId}`;
 
   return (
-    <div
-      className="board-wrapper"
-      onMouseMove={handleBoardMouseMove}
-      onContextMenu={e => e.preventDefault()}
-    >
+    <div className="board-wrapper" onContextMenu={event => event.preventDefault()}>
       <div className="chess-board" ref={boardRef}>
         {rows.map(row => cols.map(col => {
           const sq = coordToSq(row, col);
@@ -223,11 +300,14 @@ export default function ChessBoard({
           const isSelected = selected === sq;
           const isLegal = legalMoves.includes(sq);
           const isCapture = isLegal && piece !== null;
-          const isLastMove = lastMove && (sq === lastMove.from || sq === lastMove.to);
+          const isLastMove = Boolean(lastMove && (sq === lastMove.from || sq === lastMove.to));
           const isCheck = kingSquare === sq;
-          const isDraggingThis = Boolean(dragPiece?.active && dragPiece.sq === sq);
+          const isDraggingThis = Boolean(dragVisual?.active && dragVisual.sq === sq);
           const isFile = flipped ? row === 0 : row === 7;
           const isRank = flipped ? col === 7 : col === 0;
+          const isPremoveFrom = premove?.from === sq;
+          const isPremoveTo = premove?.to === sq;
+          const isMoving = Boolean(lastMove?.to === sq);
 
           let className = `square ${light ? 'square--light' : 'square--dark'}`;
           if (isSelected) className += ' square--selected';
@@ -235,111 +315,113 @@ export default function ChessBoard({
           if (isLegal && isCapture) className += ' square--legal-capture';
           if (isCheck) className += ' square--check';
           if (isLastMove) className += ' square--last-move';
-          if (dragOver === sq && dragPiece?.active) className += ' square--drag-over';
+          if (isPremoveFrom) className += ' square--premove-from';
+          if (isPremoveTo) className += ' square--premove-to';
+
+          let pieceStyle: CSSProperties | undefined;
+          if (isMoving && lastMove) {
+            const from = sqToVisualCoord(lastMove.from);
+            const to = sqToVisualCoord(lastMove.to);
+            pieceStyle = {
+              '--piece-slide-x': `${(from.col - to.col) * 100}%`,
+              '--piece-slide-y': `${(from.row - to.row) * 100}%`,
+            } as CSSProperties;
+          }
 
           return (
             <div
               key={sq}
+              data-square={sq}
+              aria-label={sq}
               className={className}
               onClick={() => handleSquareClick(row, col)}
-              onContextMenu={(e) => handleContextMenu(e, row, col)}
-              onMouseDown={(e) => handleMouseDown(e, row, col)}
+              onMouseDown={event => handleMouseDown(event, row, col)}
             >
               {piece && !isDraggingThis && (
-                <PieceSvg color={piece.color} type={piece.type} className="square__piece" />
+                <PieceSvg
+                  key={`${sq}-${game.fen()}-${isMoving ? 'moving' : 'still'}`}
+                  color={piece.color}
+                  type={piece.type}
+                  className={`square__piece ${isMoving ? 'square__piece--moving' : ''}`}
+                  style={pieceStyle}
+                />
               )}
-              {coordinates && isFile && (
-                <span className="square__coord square__coord--file">{FILES[col]}</span>
+              {capturedGhost?.sq === sq && (
+                <PieceSvg
+                  key={`ghost-${capturedGhost.key}`}
+                  color={capturedGhost.color}
+                  type={capturedGhost.type}
+                  className="square__piece square__piece--captured"
+                />
               )}
-              {coordinates && isRank && (
-                <span className="square__coord square__coord--rank">{RANKS[row]}</span>
-              )}
+              {coordinates && isFile && <span className="square__coord square__coord--file">{FILES[col]}</span>}
+              {coordinates && isRank && <span className="square__coord square__coord--rank">{RANKS[row]}</span>}
             </div>
           );
         }))}
       </div>
 
-      {/* Team arrows overlay */}
-      <svg className="arrows-overlay" viewBox="0 0 8 8" preserveAspectRatio="none">
+      <svg className="arrows-overlay" viewBox="0 0 8 8" preserveAspectRatio="none" aria-hidden="true">
         <defs>
-          {arrows.map((arrow, i) => arrowMarker(`arrow-head-${i}`, arrow.color))}
+          {arrows.map((arrow, index) => arrowMarker(`${markerPrefix}-${index}`, arrow.color))}
+          {premove && arrowMarker(`${markerPrefix}-premove`, '#3B82F6')}
         </defs>
-        {arrows.map((arrow, i) => {
-          const fromCoord = sqToVisualCoord(arrow.from);
-          const toCoord = sqToVisualCoord(arrow.to);
+        {arrows.map((arrow, index) => {
+          const from = sqToVisualCoord(arrow.from);
+          const to = sqToVisualCoord(arrow.to);
+          if (arrow.from === arrow.to) {
+            return <circle key={`arrow-${index}`} cx={from.col + 0.5} cy={from.row + 0.5} r="0.32" fill="none" stroke={arrow.color} strokeWidth="0.12" opacity="0.8" />;
+          }
           return (
             <line
-              key={i}
-              x1={fromCoord.col + 0.5}
-              y1={fromCoord.row + 0.5}
-              x2={toCoord.col + 0.5}
-              y2={toCoord.row + 0.5}
-              stroke={arrow.color}
-              strokeWidth="0.18"
-              strokeLinecap="round"
-              opacity="0.85"
-              markerEnd={`url(#arrow-head-${i})`}
+              key={`arrow-${index}`}
+              x1={from.col + 0.5} y1={from.row + 0.5}
+              x2={to.col + 0.5} y2={to.row + 0.5}
+              stroke={arrow.color} strokeWidth="0.16" strokeLinecap="round" opacity="0.85"
+              markerEnd={`url(#${markerPrefix}-${index})`}
             />
           );
         })}
-        {arrowStart && mousePos && boardRef.current && (() => {
+        {premove && (() => {
+          const from = sqToVisualCoord(premove.from);
+          const to = sqToVisualCoord(premove.to);
+          if (premove.from === premove.to) return null;
+          return <line x1={from.col + 0.5} y1={from.row + 0.5} x2={to.col + 0.5} y2={to.row + 0.5} stroke="#3B82F6" strokeWidth="0.12" strokeDasharray="0.18 0.12" strokeLinecap="round" opacity="0.8" markerEnd={`url(#${markerPrefix}-premove)`} />;
+        })()}
+        {arrowVisual?.active && boardRef.current && (() => {
           const rect = boardRef.current.getBoundingClientRect();
           const sqSize = rect.width / 8;
-          const fromCoord = sqToVisualCoord(arrowStart);
-          return (
-            <line
-              x1={fromCoord.col + 0.5}
-              y1={fromCoord.row + 0.5}
-              x2={(mousePos.x - rect.left) / sqSize}
-              y2={(mousePos.y - rect.top) / sqSize}
-              stroke="rgba(79, 70, 229, 0.7)"
-              strokeWidth="0.15"
-              strokeLinecap="round"
-              opacity="0.7"
-            />
-          );
+          const from = sqToVisualCoord(arrowVisual.from);
+          return <line x1={from.col + 0.5} y1={from.row + 0.5} x2={(arrowVisual.x - rect.left) / sqSize} y2={(arrowVisual.y - rect.top) / sqSize} stroke="#4F46E5" strokeWidth="0.14" strokeLinecap="round" opacity="0.75" />;
         })()}
       </svg>
 
-      {/* Dragged piece follows cursor */}
-      {dragPiece?.active && (() => {
-        const piece = game.get(dragPiece.sq as ChessJsSquare);
-        if (!piece || !boardRef.current) return null;
+      {dragVisual?.active && boardRef.current && (() => {
+        const piece = game.get(dragVisual.sq as ChessJsSquare);
+        if (!piece) return null;
         const rect = boardRef.current.getBoundingClientRect();
         const sqSize = rect.width / 8;
         return (
-          <div
-            className="dragged-piece"
-            style={{
-              position: 'absolute',
-              left: dragPiece.x - rect.left - sqSize / 2,
-              top: dragPiece.y - rect.top - sqSize / 2,
-              width: sqSize,
-              height: sqSize,
-              pointerEvents: 'none',
-              zIndex: 100,
-            }}
-          >
+          <div className="dragged-piece" style={{ position: 'absolute', left: dragVisual.x - rect.left - sqSize / 2, top: dragVisual.y - rect.top - sqSize / 2, width: sqSize, height: sqSize, pointerEvents: 'none', zIndex: 100 }}>
             <PieceSvg color={piece.color} type={piece.type} />
           </div>
         );
       })()}
 
-      {/* Promotion picker */}
       {pendingPromotion && (
         <div className="promotion-overlay" onClick={() => setPendingPromotion(null)}>
-          <div className="promotion-picker" onClick={e => e.stopPropagation()}>
-            {PROMOTIONS.map(p => (
+          <div className="promotion-picker" onClick={event => event.stopPropagation()}>
+            {PROMOTIONS.map(option => (
               <button
-                key={p.type}
+                key={option.type}
                 className="promotion-picker__btn"
-                title={p.label}
+                title={option.label}
                 onClick={() => {
-                  onMove(pendingPromotion.from, pendingPromotion.to, p.type);
+                  executeMove(pendingPromotion.from, pendingPromotion.to, option.type, pendingPromotion.premove);
                   setPendingPromotion(null);
                 }}
               >
-                <PieceSvg color={turn} type={p.type} />
+                <PieceSvg color={pendingPromotion.premove ? myColor : turn} type={option.type} />
               </button>
             ))}
           </div>
