@@ -584,3 +584,151 @@ button.moves-panel__move:hover:not(:disabled) { background: #F3F4F6; transform: 
   border-top: 1px solid var(--border);
 }
 
+/* =========================================================================
+   Admin Panel — Player Management (Elo + Decorative Titles) & Private Log
+   ========================================================================= */
+.admin-player-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-player-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.admin-player-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-player-card__identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-player-card__tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.admin-player-card__tag.is-live {
+  color: #16A34A;
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.admin-player-card__elo {
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.admin-player-card__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-player-card__elo-input {
+  width: 82px !important;
+  padding: 5px 8px !important;
+  font-size: 13px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-player-card__titles {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.admin-player-card__titles-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+
+.admin-title-pill {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.admin-title-pill:hover {
+  border-color: var(--accent);
+}
+
+.admin-title-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+.admin-player-card__title-input {
+  width: 90px !important;
+  padding: 4px 8px !important;
+  font-size: 12px !important;
+}
+
+.admin-private-changelog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-private-changelog__item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.admin-private-changelog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 3px;
+  color: var(--text-secondary);
+}
+
+.admin-private-changelog__title {
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.admin-private-changelog__item ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-secondary);
+}
+
+

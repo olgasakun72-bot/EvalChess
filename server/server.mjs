@@ -289,6 +289,7 @@ function publicPlayer(p) {
     isBot: p.isBot,
     botDifficulty: p.botDifficulty,
     elo: p.elo,
+    title: p.title ?? null,
     connected: p.connected,
   };
 }
@@ -541,7 +542,12 @@ wss.on('connection', (ws, req) => {
     try {
       const clampElo = (v) => (
         typeof v === 'number' && Number.isFinite(v)
-          ? Math.max(100, Math.min(3500, Math.round(v)))
+          ? Math.max(100, Math.min(4000, Math.round(v)))
+          : null
+      );
+      const cleanTitle = (v) => (
+        typeof v === 'string' && v.trim()
+          ? v.trim().slice(0, 16)
           : null
       );
 
@@ -561,6 +567,11 @@ wss.on('connection', (ws, req) => {
             account.elo = nextElo;
             changed = true;
           }
+          const hasTitleField = Object.prototype.hasOwnProperty.call(msg, 'title');
+          if (hasTitleField) {
+            account.title = cleanTitle(msg.title);
+            changed = true;
+          }
           if (!changed) break;
           ipAccounts.set(ip, account);
           saveAccounts();
@@ -573,9 +584,25 @@ wss.on('connection', (ws, req) => {
               me.name = account.name;
               me.color = account.color;
               me.elo = account.elo ?? 1200;
+              if (hasTitleField) me.title = account.title ?? null;
               broadcastState(room, 'room_state');
             }
           }
+          break;
+        }
+
+        case 'admin_update_player': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          if (!room) break;
+          const target = room.players.find(p => p.id === String(msg.targetPlayerId || ''));
+          if (!target) break;
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) target.elo = nextElo;
+          if (Object.prototype.hasOwnProperty.call(msg, 'title')) {
+            target.title = cleanTitle(msg.title);
+          }
+          broadcastState(room, 'room_state');
           break;
         }
 

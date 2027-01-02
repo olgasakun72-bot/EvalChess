@@ -12,6 +12,15 @@ import {
   revokeAdmin,
   type AdminAccount,
 } from '../lib/admin';
+import {
+  DEFAULT_ELO,
+  MIN_ELO,
+  PRESET_TITLES,
+  loadPlayerOverrides,
+  type PlayerOverride,
+} from '../lib/elo';
+import { privateChangelog } from '../lib/changelog';
+import type { Player } from '../lib/types';
 import SvgIcon from './SvgIcon';
 
 interface AdminPanelProps {
@@ -20,14 +29,21 @@ interface AdminPanelProps {
   onAccessChanged: () => void;
   autoHintsEnabled: boolean;
   onAutoHintsChange: (enabled: boolean) => void;
+  boardOverlayEnabled: boolean;
+  onBoardOverlayChange: (enabled: boolean) => void;
   autoMoveEnabled: boolean;
   onAutoMoveChange: (enabled: boolean) => void;
   autoMoveMinSec: number;
   autoMoveMaxSec: number;
   onAutoMoveDelayChange: (minSec: number, maxSec: number) => void;
+  roomPlayers: Player[];
+  myPlayerName: string;
+  myPlayerElo: number;
+  myPlayerTitle: string | null;
+  onAdminUpdatePlayer: (target: { playerId?: string; name: string; elo?: number; title?: string | null }) => void;
 }
 
-type AdminTab = 'analysis' | 'openings' | 'access';
+type AdminTab = 'analysis' | 'players' | 'openings' | 'access';
 
 const START_FEN = new Chess().fen();
 
@@ -79,11 +95,18 @@ export default function AdminPanel({
   onAccessChanged,
   autoHintsEnabled,
   onAutoHintsChange,
+  boardOverlayEnabled,
+  onBoardOverlayChange,
   autoMoveEnabled,
   onAutoMoveChange,
   autoMoveMinSec,
   autoMoveMaxSec,
   onAutoMoveDelayChange,
+  roomPlayers,
+  myPlayerName,
+  myPlayerElo,
+  myPlayerTitle,
+  onAdminUpdatePlayer,
 }: AdminPanelProps) {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [tab, setTab] = useState<AdminTab>('analysis');
@@ -98,6 +121,11 @@ export default function AdminPanel({
   const [adminEmail, setAdminEmail] = useState('');
   const [accessError, setAccessError] = useState('');
   const [notice, setNotice] = useState('');
+  const [savedOverrides, setSavedOverrides] = useState<PlayerOverride[]>(() => loadPlayerOverrides());
+  const [eloDrafts, setEloDrafts] = useState<Record<string, string>>({});
+  const [customTitleDrafts, setCustomTitleDrafts] = useState<Record<string, string>>({});
+  const [newProfileName, setNewProfileName] = useState('');
+  const [playerNotice, setPlayerNotice] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -239,6 +267,77 @@ export default function AdminPanel({
     }
   }
 
+  const managedPlayers = useMemo(() => {
+    const byKey = new Map<string, {
+      key: string;
+      playerId?: string;
+      name: string;
+      elo: number;
+      title: string | null;
+      inRoom: boolean;
+      side?: string | null;
+      isBot?: boolean;
+    }>();
+
+    for (const p of roomPlayers) {
+      if (p.isBot) continue;
+      const key = p.name.trim().toLowerCase();
+      byKey.set(key, {
+        key,
+        playerId: p.id,
+        name: p.name,
+        elo: typeof p.elo === 'number' && Number.isFinite(p.elo) ? Math.round(p.elo) : DEFAULT_ELO,
+        title: p.title ?? null,
+        inRoom: true,
+        side: p.side,
+        isBot: p.isBot,
+      });
+    }
+
+    const myKey = myPlayerName.trim().toLowerCase();
+    if (myKey && !byKey.has(myKey)) {
+      byKey.set(myKey, {
+        key: myKey,
+        name: myPlayerName.trim(),
+        elo: Math.round(myPlayerElo || DEFAULT_ELO),
+        title: myPlayerTitle ?? null,
+        inRoom: false,
+      });
+    }
+
+    for (const ov of savedOverrides) {
+      const key = ov.name.trim().toLowerCase();
+      if (!byKey.has(key)) {
+        byKey.set(key, {
+          key,
+          name: ov.name,
+          elo: ov.elo,
+          title: ov.title,
+          inRoom: false,
+        });
+      }
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => Number(b.inRoom) - Number(a.inRoom));
+  }, [roomPlayers, myPlayerName, myPlayerElo, myPlayerTitle, savedOverrides]);
+
+  const applyPlayerChange = useCallback(
+    (entry: { key: string; playerId?: string; name: string; elo: number; title: string | null }, patch: { elo?: number; title?: string | null }) => {
+      onAdminUpdatePlayer({
+        playerId: entry.playerId,
+        name: entry.name,
+        elo: patch.elo,
+        title: patch.title,
+      });
+      setSavedOverrides(loadPlayerOverrides());
+      if (patch.elo !== undefined) {
+        setEloDrafts(prev => ({ ...prev, [entry.key]: String(patch.elo) }));
+      }
+      setPlayerNotice(`Обновлено для «${entry.name}»`);
+    },
+    [onAdminUpdatePlayer],
+  );
+
   function openPosition(nextFen: string) {
     setFen(nextFen);
     setTab('analysis');
@@ -274,6 +373,7 @@ export default function AdminPanel({
           <>
             <div className="admin-panel__tabs" role="tablist" aria-label="Разделы админ-панели">
               <button type="button" role="tab" aria-selected={tab === 'analysis'} className={tab === 'analysis' ? 'is-active' : ''} onClick={() => setTab('analysis')}>Анализ</button>
+              <button type="button" role="tab" aria-selected={tab === 'players'} className={tab === 'players' ? 'is-active' : ''} onClick={() => setTab('players')}>Игроки</button>
               <button type="button" role="tab" aria-selected={tab === 'openings'} className={tab === 'openings' ? 'is-active' : ''} onClick={() => setTab('openings')}>Дебюты</button>
               <button type="button" role="tab" aria-selected={tab === 'access'} className={tab === 'access' ? 'is-active' : ''} onClick={() => setTab('access')}>Доступ</button>
             </div>
@@ -284,6 +384,24 @@ export default function AdminPanel({
                   <div className="admin-section__heading">
                     <h4>Лучшие ходы</h4>
                     <span>Stockfish 19 NNUE (~4000 ELO) · только admin</span>
+                  </div>
+                  <div className="admin-live-note">
+                    <div>
+                      <strong>Локальный оверлей стрелок на основной доске</strong>
+                      <span>{boardOverlayEnabled ? 'активен (только у вас)' : 'выключен'}</span>
+                    </div>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={boardOverlayEnabled}
+                        onChange={event => onBoardOverlayChange(event.target.checked)}
+                      />
+                      Показывать стрелки движка на основной доске
+                    </label>
+                    <p>
+                      Строго локально: рисует пунктирные стрелки лучшего и альтернативного хода (глубина 15–16).
+                      В режиме 2×2 работает также в ход напарника — нажмите <strong>T</strong> или кликните по пунктирной стрелке, чтобы отправить напарнику обычную командную стрелку.
+                    </p>
                   </div>
                   <div className="admin-live-note">
                     <div>
@@ -397,6 +515,184 @@ export default function AdminPanel({
                       </button>
                     ))}
                   </div>
+
+                  <div className="admin-section__heading admin-section__heading--spaced">
+                    <h4>Служебный журнал обновлений (только admin)</h4>
+                    <span>{privateChangelog.length}</span>
+                  </div>
+                  <div className="admin-private-changelog">
+                    {privateChangelog.map(entry => (
+                      <article key={entry.version} className="admin-private-changelog__item">
+                        <div className="admin-private-changelog__head">
+                          <strong>v{entry.version}</strong>
+                          <span>{entry.date}</span>
+                        </div>
+                        <div className="admin-private-changelog__title">{entry.title}</div>
+                        <ul>
+                          {entry.changes.map((c, idx) => <li key={idx}>{c}</li>)}
+                        </ul>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {tab === 'players' && (
+                <section className="admin-section">
+                  <div className="admin-section__heading">
+                    <h4>Управление игроками</h4>
+                    <span>Эло и декоративные титулы</span>
+                  </div>
+
+                  <form
+                    className="admin-grant-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = newProfileName.trim();
+                      if (!clean) return;
+                      onAdminUpdatePlayer({ name: clean, elo: DEFAULT_ELO });
+                      setSavedOverrides(loadPlayerOverrides());
+                      setNewProfileName('');
+                      setPlayerNotice(`Профиль «${clean}» добавлен в список`);
+                    }}
+                  >
+                    <label htmlFor="admin-add-player">Добавить профиль по нику</label>
+                    <input
+                      id="admin-add-player"
+                      type="text"
+                      value={newProfileName}
+                      onChange={e => setNewProfileName(e.target.value)}
+                      placeholder="Никнейм игрока…"
+                    />
+                    <button type="submit" className="btn btn--sm btn--primary" disabled={!newProfileName.trim()}>
+                      Добавить
+                    </button>
+                  </form>
+
+                  {playerNotice && <div className="admin-message admin-message--success" role="status">{playerNotice}</div>}
+
+                  <div className="admin-player-list">
+                    {managedPlayers.map(player => {
+                      const draftVal = eloDrafts[player.key] ?? String(player.elo);
+                      const customTitle = customTitleDrafts[player.key] ?? '';
+                      return (
+                        <div key={player.key} className="admin-player-card">
+                          <div className="admin-player-card__head">
+                            <div className="admin-player-card__identity">
+                              {player.title && (
+                                <span className="player-title player-title--gm">{player.title}</span>
+                              )}
+                              <strong>{player.name}</strong>
+                              <span className={`admin-player-card__tag ${player.inRoom ? 'is-live' : ''}`}>
+                                {player.inRoom
+                                  ? `В комнате · ${player.side === 'w' ? 'Белые' : player.side === 'b' ? 'Чёрные' : 'Зритель'}`
+                                  : 'Сохранённый профиль'}
+                              </span>
+                            </div>
+                            <span className="admin-player-card__elo">{player.elo} ELO</span>
+                          </div>
+
+                          <div className="admin-player-card__row">
+                            <input
+                              type="number"
+                              min={MIN_ELO}
+                              max={4000}
+                              value={draftVal}
+                              onChange={e => setEloDrafts(prev => ({ ...prev, [player.key]: e.target.value }))}
+                              className="admin-player-card__elo-input"
+                              aria-label={`Эло для ${player.name}`}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--primary"
+                              onClick={() => {
+                                const parsed = Math.max(MIN_ELO, Math.min(4000, Math.round(Number(draftVal) || DEFAULT_ELO)));
+                                applyPlayerChange(player, { elo: parsed });
+                              }}
+                            >
+                              Задать
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--secondary"
+                              onClick={() => applyPlayerChange(player, { elo: Math.min(4000, player.elo + 25) })}
+                            >
+                              +25
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--secondary"
+                              onClick={() => applyPlayerChange(player, { elo: Math.min(4000, player.elo + 100) })}
+                            >
+                              +100
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--secondary"
+                              onClick={() => applyPlayerChange(player, { elo: Math.max(MIN_ELO, player.elo - 25) })}
+                            >
+                              -25
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--ghost"
+                              onClick={() => applyPlayerChange(player, { elo: DEFAULT_ELO })}
+                            >
+                              Сбросить
+                            </button>
+                          </div>
+
+                          <div className="admin-player-card__titles">
+                            <span className="admin-player-card__titles-label">Титул:</span>
+                            {PRESET_TITLES.map(badge => (
+                              <button
+                                key={badge}
+                                type="button"
+                                className={`admin-title-pill ${player.title === badge ? 'is-active' : ''}`}
+                                onClick={() => applyPlayerChange(player, { title: player.title === badge ? null : badge })}
+                              >
+                                {badge}
+                              </button>
+                            ))}
+                            <input
+                              type="text"
+                              maxLength={16}
+                              value={customTitle}
+                              onChange={e => setCustomTitleDrafts(prev => ({ ...prev, [player.key]: e.target.value }))}
+                              placeholder="Свой…"
+                              className="admin-player-card__title-input"
+                            />
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--secondary"
+                              disabled={!customTitle.trim()}
+                              onClick={() => {
+                                applyPlayerChange(player, { title: customTitle.trim() });
+                                setCustomTitleDrafts(prev => ({ ...prev, [player.key]: '' }));
+                              }}
+                            >
+                              OK
+                            </button>
+                            {player.title && (
+                              <button
+                                type="button"
+                                className="btn btn--sm btn--ghost"
+                                onClick={() => applyPlayerChange(player, { title: null })}
+                              >
+                                Снять
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {managedPlayers.length === 0 && (
+                      <div className="admin-empty">Пока нет игроков в комнате или сохранённых профилей.</div>
+                    )}
+                  </div>
+                  <p className="admin-panel__hint">
+                    Изменения сразу отображаются в панели игроков у доски и сохраняются между перезагрузками.
+                  </p>
                 </section>
               )}
 

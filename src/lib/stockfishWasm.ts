@@ -1,10 +1,12 @@
 import { Chess } from 'chess.js';
 import { evaluatePositionAsync, type EvalResult } from './stockfish';
 
-interface WasmSearchOptions {
+export interface WasmSearchOptions {
   depth?: number;
   movetimeMs?: number;
   multiPv?: number;
+  /** 'live' supersedes prior live requests immediately; 'background' queues behind live work */
+  priority?: 'live' | 'background';
 }
 
 interface PendingJob {
@@ -12,6 +14,7 @@ interface PendingJob {
   depth: number;
   movetimeMs: number;
   multiPv: number;
+  priority: 'live' | 'background';
   resolve: (res: EvalResult) => void;
   reject: (err: Error) => void;
   pv1?: { uci: string; scoreWhite: number; mateWhite: number | null; depth: number };
@@ -20,6 +23,7 @@ interface PendingJob {
 }
 
 const MATE_CP = 10000;
+const MAX_CACHE_ENTRIES = 260;
 
 function uciToSan(fen: string, uci: string): string {
   if (!uci || uci.length < 4) return '';
@@ -36,18 +40,38 @@ function uciToSan(fen: string, uci: string): string {
   }
 }
 
-class Stockfish4000Client {
+class StockfishWasmClient {
   private worker: Worker | null = null;
   private initPromise: Promise<void> | null = null;
   private ready = false;
   private failed = false;
   private activeJob: PendingJob | null = null;
-  private queuedJob: PendingJob | null = null;
+  private liveQueuedJob: PendingJob | null = null;
+  private bgQueue: PendingJob[] = [];
   private currentMultiPv = 2;
+  private cache = new Map<string, EvalResult>();
 
   private getWorkerUrl(): string {
     const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
     return `${base}stockfish/stockfish.js`;
+  }
+
+  getCached(fen: string, minDepth = 12): EvalResult | null {
+    const hit = this.cache.get(fen);
+    if (hit && hit.depth >= minDepth) return hit;
+    return null;
+  }
+
+  private putCache(fen: string, result: EvalResult) {
+    const prev = this.cache.get(fen);
+    if (prev && prev.depth > result.depth && prev.secondBestMove && !result.secondBestMove) {
+      return;
+    }
+    if (this.cache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey) this.cache.delete(oldestKey);
+    }
+    this.cache.set(fen, result);
   }
 
   private ensureInit(): Promise<void> {
@@ -124,9 +148,13 @@ class Stockfish4000Client {
       this.activeJob.reject(err);
       this.activeJob = null;
     }
-    if (this.queuedJob) {
-      this.queuedJob.reject(err);
-      this.queuedJob = null;
+    if (this.liveQueuedJob) {
+      this.liveQueuedJob.reject(err);
+      this.liveQueuedJob = null;
+    }
+    while (this.bgQueue.length > 0) {
+      const j = this.bgQueue.shift();
+      j?.reject(err);
     }
   }
 
@@ -151,7 +179,7 @@ class Stockfish4000Client {
       const rawVal = Number(scoreMatch[2]);
       const uci = pvMatch[1];
 
-      // UCI scores are always from side-to-move perspective -> convert cleanly to White's perspective!
+      // UCI scores are side-to-move perspective -> convert cleanly to White's perspective
       const side = job.fen.split(' ')[1] === 'b' ? 'b' : 'w';
       const sign = side === 'w' ? 1 : -1;
 
@@ -187,7 +215,6 @@ class Stockfish4000Client {
       const scoreWhite = pv1 ? pv1.scoreWhite : 0;
       const mateWhite = pv1 ? pv1.mateWhite : null;
       const depthReached = pv1 ? pv1.depth : job.depth;
-
       const secondUci = pv2 && pv2.uci !== finalBestUci ? pv2.uci : undefined;
 
       const result: EvalResult = {
@@ -201,6 +228,7 @@ class Stockfish4000Client {
         secondBestScore: pv2 ? pv2.scoreWhite : null,
       };
 
+      this.putCache(job.fen, result);
       this.activeJob = null;
       job.resolve(result);
       this.pumpNext();
@@ -208,9 +236,19 @@ class Stockfish4000Client {
   }
 
   private pumpNext() {
-    if (!this.ready || !this.worker || this.activeJob || !this.queuedJob) return;
-    const job = this.queuedJob;
-    this.queuedJob = null;
+    if (!this.ready || !this.worker || this.activeJob) return;
+    const job = this.liveQueuedJob ?? this.bgQueue.shift() ?? null;
+    if (!job) return;
+    if (job === this.liveQueuedJob) this.liveQueuedJob = null;
+
+    // Cache check right before running in case an earlier job already analyzed the same FEN
+    const cached = this.getCached(job.fen, Math.min(14, job.depth));
+    if (cached && (job.multiPv <= 1 || cached.secondBestMove !== undefined)) {
+      job.resolve(cached);
+      this.pumpNext();
+      return;
+    }
+
     this.activeJob = job;
 
     if (job.multiPv !== this.currentMultiPv) {
@@ -229,6 +267,11 @@ class Stockfish4000Client {
   }
 
   async analyze(fen: string, opts: WasmSearchOptions = {}): Promise<EvalResult> {
+    const depth = opts.depth ?? 16;
+    const movetimeMs = opts.movetimeMs ?? 900;
+    const multiPv = opts.multiPv ?? 2;
+    const priority = opts.priority ?? 'live';
+
     // Immediate terminal / draw short-circuit
     try {
       const g = new Chess(fen);
@@ -250,50 +293,86 @@ class Stockfish4000Client {
       }
     } catch { /* let fallback handle invalid FEN */ }
 
+    // Instant FEN cache hit when depth & MultiPV already satisfied
+    const cached = this.getCached(fen, Math.min(14, depth));
+    if (cached && (multiPv <= 1 || cached.secondBestMove !== undefined)) {
+      return cached;
+    }
+
     try {
       await this.ensureInit();
     } catch {
-      return evaluatePositionAsync(fen, 4);
+      return evaluatePositionAsync(fen, 3);
     }
 
-    const depth = opts.depth ?? 18;
-    const movetimeMs = opts.movetimeMs ?? 1500;
-    const multiPv = opts.multiPv ?? 2;
-
     return new Promise<EvalResult>((resolve, reject) => {
-      // Replace any waiting job so we ALWAYS analyze the latest FEN cleanly
-      if (this.queuedJob) {
-        this.queuedJob.reject(new Error('superseded'));
-        this.queuedJob = null;
-      }
+      const job: PendingJob = { fen, depth, movetimeMs, multiPv, priority, resolve, reject };
 
-      const job: PendingJob = { fen, depth, movetimeMs, multiPv, resolve, reject };
-      this.queuedJob = job;
-
-      if (this.activeJob && this.worker) {
-        // Stop stale in-flight search immediately so the new FEN starts right away
-        this.worker.postMessage('stop');
+      if (priority === 'live') {
+        if (this.liveQueuedJob) {
+          this.liveQueuedJob.reject(new Error('superseded'));
+          this.liveQueuedJob = null;
+        }
+        this.liveQueuedJob = job;
+        // Stop any stale in-flight job immediately so live position updates right away
+        if (this.activeJob && this.worker) {
+          this.worker.postMessage('stop');
+        } else {
+          this.pumpNext();
+        }
       } else {
-        this.pumpNext();
+        // Keep background queue bounded so rapid game switches stay fast
+        if (this.bgQueue.length >= 12) {
+          const stale = this.bgQueue.shift();
+          stale?.reject(new Error('superseded'));
+        }
+        this.bgQueue.push(job);
+        if (!this.activeJob) this.pumpNext();
       }
     }).catch((err) => {
       if (err instanceof Error && err.message === 'superseded') {
         throw err;
       }
-      return evaluatePositionAsync(fen, 4);
+      return evaluatePositionAsync(fen, 3);
     });
   }
 }
 
-const sharedAdminStockfish = new Stockfish4000Client();
+const sharedStockfish = new StockfishWasmClient();
 
 /**
- * Real Stockfish 19 NNUE WASM (~4000 ELO) analysis — strictly for verified global administrators.
- * Runs off-thread in its own Web Worker and never loads for regular players.
+ * Real Stockfish 19 NNUE WASM analysis (single-threaded, GitHub Pages compatible, depth 15–16 default).
+ * Powers live advantage bar, real centipawn move classification, and admin overlays.
+ */
+export function analyzePositionStockfish(
+  fen: string,
+  options: WasmSearchOptions = {},
+): Promise<EvalResult> {
+  return sharedStockfish.analyze(fen, {
+    depth: 16,
+    movetimeMs: 900,
+    multiPv: 2,
+    priority: 'live',
+    ...options,
+  });
+}
+
+/**
+ * High-depth Stockfish 19 NNUE WASM (~4000 ELO) for verified global admin hints & auto-moves.
  */
 export function analyzeAdminStockfish4000(
   fen: string,
   options: WasmSearchOptions = {},
 ): Promise<EvalResult> {
-  return sharedAdminStockfish.analyze(fen, options);
+  return sharedStockfish.analyze(fen, {
+    depth: 18,
+    movetimeMs: 1500,
+    multiPv: 2,
+    priority: 'live',
+    ...options,
+  });
+}
+
+export function getCachedStockfishEval(fen: string, minDepth = 12): EvalResult | null {
+  return sharedStockfish.getCached(fen, minDepth);
 }

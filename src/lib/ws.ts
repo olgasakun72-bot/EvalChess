@@ -14,7 +14,8 @@ const BUILTIN_CLOUD_WS = (() => {
 export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 export type WsMessage =
-  | { type: 'update_profile'; name?: string; elo?: number }
+  | { type: 'update_profile'; name?: string; elo?: number; title?: string | null }
+  | { type: 'admin_update_player'; targetPlayerId: string; elo?: number; title?: string | null }
   | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference; chaos?: ChaosSetup; elo?: number }
   | { type: 'chaos_action'; action: ChaosAction }
   | { type: 'join_room'; roomId: string; playerId?: string; elo?: number }
@@ -159,6 +160,7 @@ const QUEUEABLE_WS_TYPES = new Set([
   'chaos_action',
   'offer_draw',
   'respond_draw',
+  'admin_update_player',
 ]);
 
 function stopTimers() {

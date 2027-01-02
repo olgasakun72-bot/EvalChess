@@ -1,5 +1,6 @@
+import { Fragment } from 'react';
 import type { PieceColor, PieceType, Player } from '../lib/types';
-import { BOT_PRESETS } from '../lib/elo';
+import { BOT_PRESETS, findPlayerOverride } from '../lib/elo';
 import PieceSvg from './PieceSvg';
 import SvgIcon from './SvgIcon';
 
@@ -46,7 +47,29 @@ function resolveElo(player: Player | null): number | null {
   if (player.isBot && player.botDifficulty) {
     return BOT_PRESETS[player.botDifficulty]?.elo ?? null;
   }
+  const ov = findPlayerOverride(player.name);
+  return ov ? ov.elo : null;
+}
+
+function resolveTitle(player: Player | null): string | null {
+  if (!player) return null;
+  if (typeof player.title === 'string' && player.title.trim()) {
+    return player.title.trim();
+  }
+  if (!player.isBot) {
+    const ov = findPlayerOverride(player.name);
+    if (ov?.title) return ov.title;
+  }
   return null;
+}
+
+function titleBadgeTone(title: string): string {
+  const t = title.toUpperCase();
+  if (t === 'GM' || t === 'IM' || t === 'FM') return 'player-title--gm';
+  if (t === 'VIP') return 'player-title--vip';
+  if (t === 'ЧЕМПИОН' || t === 'CHAMPION') return 'player-title--champ';
+  if (t === 'BETA') return 'player-title--beta';
+  return 'player-title--custom';
 }
 
 export default function PlayerCard({
@@ -132,11 +155,38 @@ export default function PlayerCard({
           })}
         </div>
 
-        {/* Middle: Player nicknames (ник1/ник2) + Captured pieces row */}
+        {/* Middle: Player nicknames (ник1/ник2) with decorative title badges + Captured pieces row */}
         <div className="team-bar__center">
           <div className="team-bar__status-row">
             <span className="team-bar__names" title={teamNamesText}>
-              {teamNamesText}
+              {is2v2 ? (
+                slots.map((slot, idx) => {
+                  const title = resolveTitle(slot);
+                  return (
+                    <Fragment key={slot?.id || `slot-${idx}`}>
+                      {idx > 0 && <span className="team-bar__name-sep">/</span>}
+                      {title && (
+                        <span className={`player-title ${titleBadgeTone(title)}`} title={`Титул: ${title}`}>
+                          {title}
+                        </span>
+                      )}
+                      <span>{slot ? slot.name : 'Ожидание'}</span>
+                    </Fragment>
+                  );
+                })
+              ) : (
+                <>
+                  {(() => {
+                    const title = resolveTitle(slots[0] ?? null);
+                    return title ? (
+                      <span className={`player-title ${titleBadgeTone(title)}`} title={`Титул: ${title}`}>
+                        {title}
+                      </span>
+                    ) : null;
+                  })()}
+                  <span>{slots[0]?.name || 'Ожидание соперника'}</span>
+                </>
+              )}
             </span>
             {isThinking && (
               <span className="team-bar__thinking-dots" aria-label="Обдумывает ход">
