@@ -12,6 +12,7 @@ import SvgIcon from './SvgIcon';
 import { getBadgeColor, getBadgeIconUrl, getBadgeLabel } from '../lib/evaluation';
 import { fogVisibleSquares } from '../lib/chaos';
 import type {
+  AdminOverlayArrow,
   Arrow,
   MoveClassification,
   PieceColor,
@@ -81,6 +82,18 @@ interface ChessBoardProps {
   fogColor?: PieceColor;
   invertSquares?: boolean;
   shakeSeq?: number;
+  /** Fires when the player attempts an illegal target square with a selected/dragged piece */
+  onIllegalMove?: () => void;
+  /** Strictly local admin-only Stockfish dashed arrows (NEVER passed when !isAdmin) */
+  adminOverlayArrows?: AdminOverlayArrow[];
+  /** Visual palette for local admin overlay ('2v2' uses purple/turquoise; '1v1' uses emerald/blue) */
+  adminOverlayMode?: '1v1' | '2v2';
+  /** Translucent dimming when it is the opponents' turn */
+  adminOverlayDimmed?: boolean;
+  /** True in 2v2 during teammate's turn so clicking a dashed arrow sends a normal team arrow */
+  adminOverlayCanRelay?: boolean;
+  /** Relay handler: emits a standard manual team arrow (zero engine metadata) */
+  onAdminRelayArrow?: (from: string, to: string) => void;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -446,6 +459,12 @@ export default function ChessBoard({
   fogColor,
   invertSquares = false,
   shakeSeq = 0,
+  onIllegalMove,
+  adminOverlayArrows = [],
+  adminOverlayMode = '1v1',
+  adminOverlayDimmed = false,
+  adminOverlayCanRelay = false,
+  onAdminRelayArrow,
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
@@ -929,13 +948,14 @@ export default function ChessBoard({
         setSelected(sq);
         setLegalMoves(getLegalMovesFrom(sq));
       } else {
+        onIllegalMove?.();
         clearSelection();
       }
     } else if (piece && piece.color === interactionTurn) {
       setSelected(sq);
       setLegalMoves(getLegalMovesFrom(sq));
     }
-  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, selected, legalMoves, interactionTurn, board, attemptMove, clearSelection, getLegalMovesFrom, fogVisible]);
+  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, selected, legalMoves, interactionTurn, board, attemptMove, clearSelection, getLegalMovesFrom, fogVisible, onIllegalMove]);
 
   const handleMouseDown = useCallback((e: React.MouseEvent, row: number, col: number) => {
     if (pendingPromotion) return;
@@ -1090,6 +1110,7 @@ export default function ChessBoard({
           setSelected(curr.sq);
           setLegalMoves(moves);
         } else {
+          if (targetSq) onIllegalMove?.();
           setSelected(null);
           setLegalMoves([]);
         }
@@ -1142,7 +1163,7 @@ export default function ChessBoard({
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchCancel);
     };
-  }, [isDraggingPiece, attemptMove, getSquareFromClient, getLegalMovesFrom, allowCalcMode, ctrlHeld]);
+  }, [isDraggingPiece, attemptMove, getSquareFromClient, getLegalMovesFrom, allowCalcMode, ctrlHeld, onIllegalMove]);
 
   const rows = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
   const cols = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
@@ -1385,7 +1406,7 @@ export default function ChessBoard({
         </div>
       )}
 
-      {/* Team / Piece-Trajectory / Tactical Arrows SVG overlay */}
+      {/* Team / Piece-Trajectory / Tactical / Local Admin Coach Arrows SVG overlay */}
       <svg className="arrows-overlay" viewBox="0 0 8 8" preserveAspectRatio="none">
         <defs>
           {arrows.map((arrow, i) => arrowMarker(`arrow-head-${i}`, arrow.color))}
@@ -1396,7 +1417,58 @@ export default function ChessBoard({
               mv.color === playerColor ? OWN_ARROW_COLOR : OPP_ARROW_COLOR,
             ),
           )}
+          {adminOverlayArrows.map((arrow) => {
+            const color = adminOverlayMode === '2v2'
+              ? (arrow.rank === 1 ? '#A855F7' : '#06B6D4')
+              : (arrow.rank === 1 ? '#10B981' : '#3B82F6');
+            return arrowMarker(`arrow-head-admin-${arrow.rank}`, color);
+          })}
         </defs>
+
+        {/* Strictly local admin-only Stockfish dashed arrows (never sent over WS) */}
+        {!isCalcMode && !isRemoteTacticMode && adminOverlayArrows.map((arrow) => {
+          const fromCoord = sqToVisualCoord(arrow.from);
+          const toCoord = sqToVisualCoord(arrow.to);
+          const geom = buildArrowPath(fromCoord.col, fromCoord.row, toCoord.col, toCoord.row, false);
+          if (!geom) return null;
+          const color = adminOverlayMode === '2v2'
+            ? (arrow.rank === 1 ? '#A855F7' : '#06B6D4')
+            : (arrow.rank === 1 ? '#10B981' : '#3B82F6');
+          const strokeWidth = arrow.rank === 1 ? '0.17' : '0.115';
+          const baseOpacity = arrow.rank === 1 ? 0.88 : 0.68;
+          const opacity = adminOverlayDimmed ? Math.min(0.28, baseOpacity * 0.35) : baseOpacity;
+          const clickable = Boolean(adminOverlayCanRelay && onAdminRelayArrow && !adminOverlayDimmed);
+          return (
+            <g key={`admin-coach-${arrow.rank}-${arrow.from}-${arrow.to}`} opacity={opacity}>
+              <path
+                d={geom.d}
+                fill="none"
+                stroke={color}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray="0.28 0.16"
+                markerEnd={`url(#arrow-head-admin-${arrow.rank})`}
+              />
+              {clickable && (
+                <path
+                  d={geom.d}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth="0.46"
+                  strokeLinecap="round"
+                  style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAdminRelayArrow?.(arrow.from, arrow.to);
+                  }}
+                >
+                  <title>{`Передать подсказку напарнику: ${arrow.san || `${arrow.from}→${arrow.to}`} (или нажмите T)`}</title>
+                </path>
+              )}
+            </g>
+          );
+        })}
 
         {/* Persistent team / tactical RMB arrows */}
         {!isCalcMode && !isRemoteTacticMode && arrows.map((arrow, i) => {

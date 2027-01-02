@@ -5,6 +5,7 @@ import EvalSection from './EvalSection';
 import MovesList from './MovesList';
 import SvgIcon from './SvgIcon';
 import { evaluatePositionWithBestMove } from '../lib/stockfish';
+import { analyzePositionStockfish } from '../lib/stockfishWasm';
 import {
   calculateGameAccuracy,
   evaluatePlayedMove,
@@ -162,9 +163,39 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
     () => (currentStep ? new Chess(currentStep.fenAfter) : new Chess(game.initialFen || undefined)),
     [currentStep, game.initialFen],
   );
+  const displayedReplayFen = boardGame.fen();
+  const [liveSfEval, setLiveSfEval] = useState<{ fen: string; eval: EvalState } | null>(null);
 
-  // Best move for the CURRENT displayed position (strictly legal — ONLY in History!)
+  useEffect(() => {
+    let cancelled = false;
+    analyzePositionStockfish(displayedReplayFen, {
+      depth: 15,
+      movetimeMs: 750,
+      multiPv: 2,
+      priority: 'live',
+    }).then(res => {
+      if (cancelled) return;
+      setLiveSfEval({
+        fen: displayedReplayFen,
+        eval: {
+          score: res.score,
+          bestMove: res.bestMove || '',
+          bestMoveSan: res.bestMoveSan || '',
+          secondBestMove: res.secondBestMove,
+          secondBestMoveSan: res.secondBestMoveSan,
+          mate: res.mate,
+          depth: res.depth,
+        },
+      });
+    }).catch(() => { /* keep cached/fallback eval */ });
+    return () => { cancelled = true; };
+  }, [displayedReplayFen]);
+
+  // Best move for the CURRENT displayed position (real Stockfish 19 WASM when ready, instant fallback otherwise)
   const currentEval: EvalState = useMemo(() => {
+    if (liveSfEval && liveSfEval.fen === displayedReplayFen) {
+      return liveSfEval.eval;
+    }
     if (!currentStep) {
       return {
         score: initialEval.score,
@@ -180,7 +211,7 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
         bestMove: nextStep.bestMoveBefore,
         bestMoveSan: nextStep.bestMoveBeforeSan,
         mate: currentStep.mateAfter,
-        depth: 2,
+        depth: 15,
       };
     }
     const endEval = evaluatePositionWithBestMove(currentStep.fenAfter, 2);
@@ -191,7 +222,7 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
       mate: endEval.mate,
       depth: endEval.depth,
     };
-  }, [currentStep, nextStep, initialEval]);
+  }, [liveSfEval, displayedReplayFen, currentStep, nextStep, initialEval]);
 
   // Draw green arrow for strictly-legal best move in current position (History only!)
   const bestMoveArrows: Arrow[] = useMemo(() => {

@@ -18,30 +18,49 @@ import TeamManager from './components/TeamManager';
 import ReplayModal from './components/ReplayModal';
 import SvgIcon from './components/SvgIcon';
 import OpeningIndicator from './components/OpeningIndicator';
+import ChangelogModal, { MajorUpdateBanner } from './components/ChangelogModal';
 import { supabase } from './lib/supabase';
 import { usernameFromUser } from './lib/auth-profile';
 import {
-  playMove, playCapture, playCastle, playCheck, playGameOver, playClick, playChaos,
+  playMoveSoundByPriority, playIllegal, playClockTick, playGameOver, playClick, playChaos,
   setSoundsEnabled,
 } from './lib/sounds';
-import { chooseBotMoveAsync, evaluatePositionAsync, evaluatePositionWithBestMove } from './lib/stockfish';
-import { analyzeAdminStockfish4000 } from './lib/stockfishWasm';
+import { chooseBotMoveAsync, evaluatePositionWithBestMove } from './lib/stockfish';
+import { analyzeAdminStockfish4000, analyzePositionStockfish } from './lib/stockfishWasm';
 import type { ChaosAction, ChaosSetup } from './lib/chaos';
 import {
   calculateGameAccuracy,
   evaluatePlayedMove,
-  evaluatePlayedMoveAsync,
+  evaluatePlayedMoveStockfishAsync,
   winProbability,
 } from './lib/evaluation';
 import {
   BOT_DIFFICULTY_LIST,
   BOT_PRESETS,
   DEFAULT_ELO,
+  RATING_CATEGORY_LABELS,
   calculateEloChange,
-  loadEloRecord,
-  saveEloRecord,
+  findPlayerOverride,
+  formatEloWithDelta,
+  getRatingCategory,
+  loadEloStore,
+  loadSelfTitle,
+  saveEloStore,
+  savePlayerOverride,
+  saveSelfTitle,
   type EloRecord,
+  type EloStore,
+  type RatingCategory,
 } from './lib/elo';
+import {
+  CURRENT_APP_VERSION,
+  CURRENT_VERSION_SHORT,
+  compareVersions,
+  fetchRemoteVersion,
+  getSeenVersion,
+  markVersionSeen,
+  type RemoteVersionInfo,
+} from './lib/changelog';
 import { recordPageView, recordTodayVisit } from './lib/counter';
 import {
   buildInviteLink, setRoomInUrl, connectWs, reconnectWsNow, disconnectWs, isWsConnected,
@@ -49,7 +68,7 @@ import {
   type WsResponse, type WsStatus,
 } from './lib/ws';
 import type {
-  Player, ServerMove, MoveRecord, ChatMessage, Arrow, EvalState,
+  AdminOverlayArrow, Player, ServerMove, MoveRecord, ChatMessage, Arrow, EvalState,
   ArchivedGame, GameMode, RoomState, PieceColor, PieceType, SidePreference,
   BotDifficulty, ThemeMode, TacticMove, TeamTacticPreview,
 } from './lib/types';
@@ -248,12 +267,19 @@ function pgnFromMoves(moves: ServerMove[]): string {
 }
 
 function playMoveFeedback(san: string, captured: string | undefined, afterFen: string): void {
-  if (captured) playCapture();
-  else if (san.includes('O-O')) playCastle();
-  else playMove();
+  let isCheck = false;
+  let isGameOver = false;
   try {
-    if (new Chess(afterFen).inCheck()) window.setTimeout(() => playCheck(), 100);
-  } catch { /* ignore an invalid FEN */ }
+    const g = new Chess(afterFen);
+    isCheck = g.inCheck();
+    isGameOver = g.isGameOver();
+  } catch { /* ignore invalid FEN */ }
+  playMoveSoundByPriority({
+    isGameOver,
+    isCheck,
+    isCastle: san.includes('O-O'),
+    isCapture: Boolean(captured),
+  });
 }
 
 function reasonToRussian(reason?: string | null): string {
@@ -277,6 +303,13 @@ function AppInner() {
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [adminRefreshKey, setAdminRefreshKey] = useState(0);
   const [adminAutoHints, setAdminAutoHints] = useState(true);
+  const [adminBoardOverlay, setAdminBoardOverlay] = useState<boolean>(() => {
+    try { return localStorage.getItem('evalchess_admin_board_arrows') === 'on'; } catch { return false; }
+  });
+  const handleAdminBoardOverlayChange = useCallback((enabled: boolean) => {
+    setAdminBoardOverlay(enabled);
+    try { localStorage.setItem('evalchess_admin_board_arrows', enabled ? 'on' : 'off'); } catch { /* */ }
+  }, []);
   const [adminAutoMove, setAdminAutoMove] = useState(false);
   const [adminAutoMoveMinSec, setAdminAutoMoveMinSec] = useState(10);
   const [adminAutoMoveMaxSec, setAdminAutoMoveMaxSec] = useState(20);
@@ -382,9 +415,60 @@ function AppInner() {
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
   const [profile, setProfile] = useState(loadLocalProfile);
   const [prefs, setPrefs] = useState(loadPrefs);
-  const [eloRecord, setEloRecord] = useState<EloRecord>(loadEloRecord);
+  const [eloStore, setEloStore] = useState<EloStore>(loadEloStore);
+  const [selfTitle, setSelfTitle] = useState<string | null>(loadSelfTitle);
+  const [lastEloOutcome, setLastEloOutcome] = useState<{
+    newElo: number;
+    delta: number;
+    category: RatingCategory;
+  } | null>(null);
+  const [showChangelogModal, setShowChangelogModal] = useState(false);
+  const [remoteVersion, setRemoteVersion] = useState<RemoteVersionInfo | null>(null);
+  const [majorUpdateBanner, setMajorUpdateBanner] = useState<RemoteVersionInfo | null>(null);
+  const [hasMinorUpdateBadge, setHasMinorUpdateBadge] = useState(false);
   const [movePending, setMovePending] = useState(false);
   const [room, setRoom] = useState<RoomState | null>(null);
+
+  const activeRatingCategory: RatingCategory = useMemo(() => {
+    const isBotMatch = Boolean(room?.players.some(p => p.isBot));
+    return getRatingCategory(room?.timeControl || '10+5', isBotMatch);
+  }, [room?.timeControl, room?.players]);
+
+  const eloRecord: EloRecord = eloStore[activeRatingCategory] || eloStore.rapid;
+
+  // Poll public/version.json every 30s without reloading the page
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const info = await fetchRemoteVersion();
+      if (!active || !info) return;
+      setRemoteVersion(info);
+      const seen = getSeenVersion();
+      if (!seen) {
+        // First visit: silently mark current build seen unless server already moved ahead of CURRENT_APP_VERSION
+        if (compareVersions(info.version, CURRENT_APP_VERSION) > 0) {
+          if (info.isMajor) setMajorUpdateBanner(info);
+          else setHasMinorUpdateBadge(true);
+        } else {
+          markVersionSeen(info.version);
+        }
+        return;
+      }
+      if (compareVersions(info.version, seen) > 0) {
+        if (info.isMajor) {
+          setMajorUpdateBanner(info);
+        } else {
+          setHasMinorUpdateBadge(true);
+        }
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => { void poll(); }, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [arrows, setArrows] = useState<Arrow[]>([]);
   const [evalState, setEvalState] = useState<EvalState | null>(null);
@@ -448,10 +532,15 @@ function AppInner() {
   }, [soundsEnabled]);
 
   useEffect(() => {
-    // Sync authorized account name & ELO to Live server whenever connected or updated (without reconnecting!)
+    // Sync authorized account name, ELO & decorative title to Live server whenever connected or updated
     if (!authDisplayName || wsStatus !== 'connected') return;
-    sendWs({ type: 'update_profile', name: authDisplayName, elo: eloRecordRef.current.elo });
-  }, [authDisplayName, wsStatus]);
+    sendWs({
+      type: 'update_profile',
+      name: authDisplayName,
+      elo: eloRecordRef.current.elo,
+      ...(selfTitle ? { title: selfTitle } : {}),
+    });
+  }, [authDisplayName, wsStatus, selfTitle]);
 
   const notify = useCallback((text: string, error = false) => {
     setToast({ text, error });
@@ -794,7 +883,7 @@ function AppInner() {
         }
 
         if (mv) {
-          const ev = await evaluatePlayedMoveAsync(fenBefore, m.from, m.to, mv.promotion);
+          const ev = await evaluatePlayedMoveStockfishAsync(fenBefore, m.from, m.to, mv.promotion, 15);
           if (cancelled) return;
           const record: MoveRecord = {
             san: m.san,
@@ -825,7 +914,7 @@ function AppInner() {
   }, [effectiveRoom?.roomId, effectiveRoom?.moves, effectiveRoom?.initialFen]);
 
   // -------------------------------------------------------------------------
-  // Live evaluation (accurate depth-3 advantage bar off-thread!)
+  // Real Stockfish 19 NNUE WASM live evaluation (depth 15–16, zero UI freeze)
   // -------------------------------------------------------------------------
   const displayedFen = useMemo(() => {
     if (!effectiveRoom) return new Chess().fen();
@@ -844,10 +933,15 @@ function AppInner() {
   const evalTargetFen = calcPreviewFen || displayedFen;
 
   useEffect(() => {
-    // Admin live hints have their own current-FEN pipeline below.
+    // Admin live hints have their own current-FEN Stockfish 19 pipeline below.
     if (isGlobalAdmin) return;
     let cancelled = false;
-    evaluatePositionAsync(evalTargetFen, 3).then(result => {
+    analyzePositionStockfish(evalTargetFen, {
+      depth: 16,
+      movetimeMs: 900,
+      multiPv: 1,
+      priority: 'live',
+    }).then(result => {
       if (cancelled) return;
       setEvalState({
         score: result.score,
@@ -862,7 +956,7 @@ function AppInner() {
     };
   }, [evalTargetFen, isGlobalAdmin]);
 
-  // Admin-only ~4000 ELO live hints powered by Stockfish 19 NNUE WASM (zero lag, off-thread Worker)
+  // Admin-only Stockfish 19 NNUE WASM (MultiPV 2, depth 16–18) for live hints & local board overlay
   useEffect(() => {
     if (!isGlobalAdmin) {
       setAdminLiveHint(null);
@@ -871,7 +965,7 @@ function AppInner() {
     let cancelled = false;
     const fen = evalTargetFen;
     setAdminLiveHint(null);
-    analyzeAdminStockfish4000(fen, { depth: 18, movetimeMs: 1500, multiPv: 2 }).then(result => {
+    analyzeAdminStockfish4000(fen, { depth: 16, movetimeMs: 1100, multiPv: 2 }).then(result => {
       if (cancelled) return;
       setAdminLiveHint({
         fen,
@@ -879,6 +973,8 @@ function AppInner() {
           score: result.score,
           bestMove: result.bestMove || '',
           bestMoveSan: result.bestMoveSan || '',
+          secondBestMove: result.secondBestMove,
+          secondBestMoveSan: result.secondBestMoveSan,
           depth: result.depth,
           mate: result.mate,
         },
@@ -943,6 +1039,10 @@ function AppInner() {
         if (prev.timers[idx] <= 0) return prev;
         const timers = [...prev.timers];
         timers[idx] = Math.max(0, timers[idx] - 1);
+        // Play subtle clock-tick ONLY on the last 10 seconds of the active clock
+        if (timers[idx] > 0 && timers[idx] <= 10) {
+          playClockTick();
+        }
         return { ...prev, timers };
       });
     }, 1000);
@@ -1002,6 +1102,7 @@ function AppInner() {
 
     // Aborted games (e.g., 1-minute inactivity auto-abort) never affect ELO
     if (effectiveRoom.result === 'aborted') {
+      setLastEloOutcome(null);
       playGameOver(false);
       setShowGameOverModal(true);
       return;
@@ -1013,6 +1114,10 @@ function AppInner() {
       : (whiteWon ? (mySide === 'b' ? 'loss' : 'win') : (mySide === 'w' ? 'loss' : 'win'));
 
     playGameOver(outcome === 'win');
+
+    const isBotMatch = effectiveRoom.players.some(p => p.isBot);
+    const matchCategory = getRatingCategory(effectiveRoom.timeControl, isBotMatch);
+    const currentBucket = eloStore[matchCategory] || eloRecord;
 
     const opponents = effectiveRoom.players.filter(p => p.side && p.side !== mySide);
     const oppElos = opponents.map(op => {
@@ -1026,24 +1131,26 @@ function AppInner() {
 
     const actualScore: 1 | 0.5 | 0 = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
     const { newElo, peakElo, delta } = calculateEloChange(
-      eloRecord.elo,
+      currentBucket.elo,
       avgOppElo,
       actualScore,
-      eloRecord.games,
-      eloRecord.peakElo,
+      currentBucket.games,
+      currentBucket.peakElo,
     );
-    const nextEloRecord: EloRecord = {
+    const nextBucket: EloRecord = {
       elo: newElo,
       peakElo,
-      games: eloRecord.games + 1,
-      wins: eloRecord.wins + (outcome === 'win' ? 1 : 0),
-      draws: eloRecord.draws + (outcome === 'draw' ? 1 : 0),
-      losses: eloRecord.losses + (outcome === 'loss' ? 1 : 0),
+      games: currentBucket.games + 1,
+      wins: currentBucket.wins + (outcome === 'win' ? 1 : 0),
+      draws: currentBucket.draws + (outcome === 'draw' ? 1 : 0),
+      losses: currentBucket.losses + (outcome === 'loss' ? 1 : 0),
     };
-    saveEloRecord(nextEloRecord);
-    setEloRecord(nextEloRecord);
+    const nextStore: EloStore = { ...eloStore, [matchCategory]: nextBucket };
+    saveEloStore(nextStore);
+    setEloStore(nextStore);
+    setLastEloOutcome({ newElo, delta, category: matchCategory });
     if (isWsConnected()) {
-      sendWs({ type: 'update_profile', elo: newElo });
+      sendWs({ type: 'update_profile', elo: newElo, title: selfTitle });
     }
 
     // Ensure every move has full analysis saved into the archive so History Replay opens instantly
@@ -1501,7 +1608,15 @@ function AppInner() {
     const list = (effectiveRoom?.players || [])
       .filter(p => p.side === side)
       .sort((a, b) => a.seat - b.seat)
-      .map(p => (p.id === effectiveRoom?.myPlayerId ? { ...p, elo: eloRecord.elo } : p));
+      .map(p => {
+        if (p.id === effectiveRoom?.myPlayerId) {
+          return { ...p, elo: eloRecord.elo, title: p.title ?? selfTitle };
+        }
+        const ov = !p.isBot ? findPlayerOverride(p.name) : null;
+        return ov
+          ? { ...p, elo: typeof p.elo === 'number' ? p.elo : ov.elo, title: p.title ?? ov.title }
+          : p;
+      });
     const slots: (Player | null)[] = [];
     for (let i = 0; i < count; i++) slots.push(list[i] || null);
     return slots;
@@ -1525,6 +1640,151 @@ function AppInner() {
     effectiveRoom &&
     effectiveRoom.status === 'playing' &&
     !effectiveRoom.result,
+  );
+
+  // Strictly per-user local admin coach overlay arrows (NEVER enabled when !isGlobalAdmin)
+  const isTeammateTurn = Boolean(
+    is2v2 &&
+    isGameActive &&
+    mySide &&
+    boardGame.turn() === mySide &&
+    activePlayer &&
+    activePlayer.id !== effectiveRoom?.myPlayerId,
+  );
+  const isOpponentTurn = Boolean(
+    isGameActive &&
+    mySide &&
+    boardGame.turn() !== mySide,
+  );
+
+  const adminOverlayArrows: AdminOverlayArrow[] = useMemo(() => {
+    if (!isGlobalAdmin || !adminBoardOverlay || appMode !== 'play' || reviewIndex !== -1) {
+      return [];
+    }
+    if (!adminLiveHint || adminLiveHint.fen !== evalTargetFen) return [];
+    const list: AdminOverlayArrow[] = [];
+    const best = adminLiveHint.eval.bestMove;
+    if (best && best.length >= 4) {
+      list.push({
+        from: best.slice(0, 2),
+        to: best.slice(2, 4),
+        rank: 1,
+        san: adminLiveHint.eval.bestMoveSan,
+      });
+    }
+    const second = adminLiveHint.eval.secondBestMove;
+    if (second && second.length >= 4 && second.slice(0, 4) !== best?.slice(0, 4)) {
+      list.push({
+        from: second.slice(0, 2),
+        to: second.slice(2, 4),
+        rank: 2,
+        san: adminLiveHint.eval.secondBestMoveSan,
+      });
+    }
+    return list;
+  }, [isGlobalAdmin, adminBoardOverlay, appMode, reviewIndex, adminLiveHint, evalTargetFen]);
+
+  const adminOverlayCanRelay = Boolean(
+    isGlobalAdmin && adminBoardOverlay && isTeammateTurn && adminOverlayArrows.length > 0,
+  );
+
+  // Relay dashed local admin arrow to teammate as an ORDINARY manual team arrow (zero engine metadata!)
+  const handleAdminRelayArrow = useCallback((from: string, to: string) => {
+    if (!isGlobalAdmin || !adminBoardOverlay || !isTeammateTurn) return;
+    handleArrowDraw(from, to, '#3B82F6', 'straight');
+    notify('Командная стрелка отправлена напарнику');
+  }, [isGlobalAdmin, adminBoardOverlay, isTeammateTurn, handleArrowDraw, notify]);
+
+  // Hotkey `T` in 2v2 during teammate's turn — strictly active ONLY for verified global admins!
+  useEffect(() => {
+    if (!adminOverlayCanRelay) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (e.key.toLowerCase() === 't' || e.key.toLowerCase() === 'е') {
+        const primary = adminOverlayArrows[0];
+        if (!primary) return;
+        e.preventDefault();
+        handleAdminRelayArrow(primary.from, primary.to);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [adminOverlayCanRelay, adminOverlayArrows, handleAdminRelayArrow]);
+
+  // Admin player management: update manual Elo & decorative Title (persisted + synced over WS)
+  const handleAdminUpdatePlayer = useCallback(
+    (target: { playerId?: string; name: string; elo?: number; title?: string | null }) => {
+      if (!isGlobalAdmin) return;
+      savePlayerOverride(target.name, { elo: target.elo, title: target.title });
+
+      const cleanTarget = target.name.trim().toLowerCase();
+      const myNameLower = (authDisplayName || profile.name).trim().toLowerCase();
+      const isSelf = Boolean(
+        (target.playerId && room?.myPlayerId && target.playerId === room.myPlayerId) ||
+        (cleanTarget && cleanTarget === myNameLower),
+      );
+
+      if (isSelf) {
+        if (typeof target.elo === 'number' && Number.isFinite(target.elo)) {
+          const safeElo = Math.max(100, Math.min(4000, Math.round(target.elo)));
+          setEloStore(prev => {
+            const curr = prev[activeRatingCategory] || prev.rapid;
+            const updated: EloStore = {
+              ...prev,
+              [activeRatingCategory]: {
+                ...curr,
+                elo: safeElo,
+                peakElo: Math.max(curr.peakElo, safeElo),
+              },
+            };
+            saveEloStore(updated);
+            return updated;
+          });
+        }
+        if (target.title !== undefined) {
+          saveSelfTitle(target.title);
+          setSelfTitle(target.title);
+        }
+        if (isWsConnected()) {
+          sendWs({
+            type: 'update_profile',
+            ...(typeof target.elo === 'number' ? { elo: target.elo } : {}),
+            ...(target.title !== undefined ? { title: target.title } : {}),
+          });
+        }
+      }
+
+      if (target.playerId) {
+        if (isWsConnected()) {
+          sendWs({
+            type: 'admin_update_player',
+            targetPlayerId: target.playerId,
+            ...(typeof target.elo === 'number' ? { elo: target.elo } : {}),
+            ...(target.title !== undefined ? { title: target.title } : {}),
+          });
+        }
+        setRoom(prev => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            players: prev.players.map(p => (
+              p.id === target.playerId
+                ? {
+                    ...p,
+                    elo: typeof target.elo === 'number' ? target.elo : p.elo,
+                    title: target.title !== undefined ? target.title : p.title,
+                  }
+                : p
+            )),
+          };
+        });
+      }
+    },
+    [isGlobalAdmin, authDisplayName, profile.name, room?.myPlayerId, activeRatingCategory],
   );
 
   // Admin-only automatic move execution with human-like 10–20s thinking delay (strictly verified global admins!)
@@ -1763,10 +2023,26 @@ function AppInner() {
             </span>
             <span>EvalChess</span>
           </button>
+          <button
+            type="button"
+            className={`top-bar__version-pill ${hasMinorUpdateBadge ? 'is-unread' : ''}`}
+            onClick={() => {
+              setShowChangelogModal(true);
+              setHasMinorUpdateBadge(false);
+              markVersionSeen(remoteVersion?.version || CURRENT_APP_VERSION);
+            }}
+            title="История обновлений EvalChess"
+          >
+            <span>{CURRENT_VERSION_SHORT} • Что нового</span>
+            {hasMinorUpdateBadge && <span className="top-bar__version-dot" aria-label="Есть обновление" />}
+          </button>
         </div>
 
         <div className="top-bar__center">
-          <div className="top-bar__elo" title={`Сыграно партий: ${eloRecord.games}`}>
+          <div
+            className="top-bar__elo"
+            title={`${RATING_CATEGORY_LABELS[activeRatingCategory]} · Сыграно партий: ${eloRecord.games}`}
+          >
             ELO {eloRecord.elo}
           </div>
         </div>
@@ -1802,11 +2078,18 @@ function AppInner() {
             onAccessChanged={handleAdminAccessChanged}
             autoHintsEnabled={adminAutoHints}
             onAutoHintsChange={setAdminAutoHints}
+            boardOverlayEnabled={adminBoardOverlay}
+            onBoardOverlayChange={handleAdminBoardOverlayChange}
             autoMoveEnabled={adminAutoMove}
             onAutoMoveChange={setAdminAutoMove}
             autoMoveMinSec={adminAutoMoveMinSec}
             autoMoveMaxSec={adminAutoMoveMaxSec}
             onAutoMoveDelayChange={handleAdminAutoDelayChange}
+            roomPlayers={effectiveRoom?.players || []}
+            myPlayerName={authDisplayName || profile.name}
+            myPlayerElo={eloRecord.elo}
+            myPlayerTitle={selfTitle}
+            onAdminUpdatePlayer={handleAdminUpdatePlayer}
           />
         </Suspense>
       )}
@@ -1873,6 +2156,12 @@ function AppInner() {
                     fogColor={mySide || undefined}
                     invertSquares={chaosInvertActive && reviewIndex === -1}
                     shakeSeq={chaos?.active?.shakeSeq || 0}
+                    onIllegalMove={playIllegal}
+                    adminOverlayArrows={adminOverlayArrows}
+                    adminOverlayMode={is2v2 ? '2v2' : '1v1'}
+                    adminOverlayDimmed={isOpponentTurn}
+                    adminOverlayCanRelay={adminOverlayCanRelay}
+                    onAdminRelayArrow={handleAdminRelayArrow}
                   />
 
                   {reviewIndex >= 0 && (
@@ -2275,9 +2564,27 @@ function AppInner() {
 
             <div className="game-over-modal__stats">
               <div className="game-over-modal__stat">
-                <span className="game-over-modal__stat-label">Ваш ELO</span>
+                <span className="game-over-modal__stat-label">
+                  {lastEloOutcome
+                    ? `Эло · ${RATING_CATEGORY_LABELS[lastEloOutcome.category]}`
+                    : `Ваш ELO (${RATING_CATEGORY_LABELS[activeRatingCategory]})`}
+                </span>
                 <span className="game-over-modal__stat-value">
-                  {eloRecord.elo}
+                  {lastEloOutcome ? (
+                    <span
+                      className={`game-over-elo ${
+                        lastEloOutcome.delta > 0
+                          ? 'game-over-elo--up'
+                          : lastEloOutcome.delta < 0
+                            ? 'game-over-elo--down'
+                            : 'game-over-elo--flat'
+                      }`}
+                    >
+                      {formatEloWithDelta(lastEloOutcome.newElo, lastEloOutcome.delta)}
+                    </span>
+                  ) : (
+                    eloRecord.elo
+                  )}
                 </span>
               </div>
               <div className="game-over-modal__stat">
@@ -2358,6 +2665,29 @@ function AppInner() {
       )}
 
       {replayGame && <ReplayModal game={replayGame} onClose={() => setReplayGame(null)} />}
+
+      {showChangelogModal && (
+        <ChangelogModal
+          onClose={() => setShowChangelogModal(false)}
+          latestRemote={remoteVersion}
+        />
+      )}
+
+      {majorUpdateBanner && !showChangelogModal && (
+        <MajorUpdateBanner
+          update={majorUpdateBanner}
+          hasNewerBuild={compareVersions(majorUpdateBanner.version, CURRENT_APP_VERSION) > 0}
+          onDismiss={() => {
+            markVersionSeen(majorUpdateBanner.version);
+            setMajorUpdateBanner(null);
+            setHasMinorUpdateBadge(false);
+          }}
+          onReload={() => {
+            markVersionSeen(majorUpdateBanner.version);
+            window.location.reload();
+          }}
+        />
+      )}
 
       {toast && (
         <div className={`toast ${toast.error ? 'toast--error' : ''}`} role="status">

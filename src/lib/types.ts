@@ -39,6 +39,8 @@ export interface Player {
   isBot: boolean;
   botDifficulty?: BotDifficulty;
   elo?: number;
+  /** Decorative title / badge (e.g. GM, VIP, Чемпион, Beta) */
+  title?: string | null;
   connected: boolean;
 }
 
@@ -155,10 +157,20 @@ export interface ArchivedGame {
   newElo?: number;
 }
 
+export interface AdminOverlayArrow {
+  from: string;
+  to: string;
+  /** 1 = bestmove (primary), 2 = alternative (secondary) */
+  rank: 1 | 2;
+  san?: string;
+}
+
 export interface EvalState {
   score: number;
   bestMove: string;
   bestMoveSan?: string;
+  secondBestMove?: string;
+  secondBestMoveSan?: string;
   depth: number;
   mate: number | null;
 }

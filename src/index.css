@@ -4778,3 +4778,285 @@ html, body {
     transition: none !important;
   }
 }
+
+/* =========================================================================
+   Version pill, Changelog Modal & Live Major Update Banner
+   ========================================================================= */
+.top-bar__version-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.top-bar__version-pill:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+
+.top-bar__version-pill.is-unread {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.top-bar__version-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10B981;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+@media (max-width: 640px) {
+  .top-bar__version-pill {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+}
+
+/* Decorative Player Titles / Badges inside TeamBar */
+.team-bar__names {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.team-bar__name-sep {
+  opacity: 0.55;
+  margin: 0 2px;
+}
+
+.player-title {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 1.35;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.player-title--gm {
+  background: #B91C1C;
+  color: #FFFFFF;
+}
+
+.player-title--vip {
+  background: #D97706;
+  color: #FFFFFF;
+}
+
+.player-title--champ {
+  background: linear-gradient(135deg, #7C3AED, #D97706);
+  color: #FFFFFF;
+}
+
+.player-title--beta {
+  background: #0284C7;
+  color: #FFFFFF;
+}
+
+.player-title--custom {
+  background: var(--accent);
+  color: #FFFFFF;
+}
+
+/* Game Over green/red Elo delta */
+.game-over-elo {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+}
+
+.game-over-elo--up {
+  color: #16A34A;
+}
+
+.game-over-elo--down {
+  color: #EF4444;
+}
+
+.game-over-elo--flat {
+  color: var(--text);
+}
+
+/* Public Changelog Modal */
+.modal--changelog {
+  max-width: 560px;
+  width: 94vw;
+}
+
+.changelog-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.changelog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+.changelog-entry {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.changelog-entry--latest {
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+
+.changelog-entry__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.changelog-entry__ver {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.changelog-entry__major {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: var(--accent);
+  color: #FFFFFF;
+}
+
+.changelog-entry__date {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.changelog-entry__title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.changelog-entry__items {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+/* Floating Live Major Update Banner (non-blocking, smooth entrance) */
+.major-update-banner {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  width: min(390px, calc(100vw - 28px));
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--accent);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.28);
+  animation: majorBannerSlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes majorBannerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.major-update-banner__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.major-update-banner__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-light);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.major-update-banner__close {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.major-update-banner__close:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.major-update-banner__title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.major-update-banner__list {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.major-update-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+

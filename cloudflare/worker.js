@@ -139,6 +139,7 @@ function publicPlayer(p) {
     isBot: Boolean(p.isBot),
     botDifficulty: p.botDifficulty,
     elo: p.elo,
+    title: p.title ?? null,
     connected: Boolean(p.connected),
   };
 }
@@ -544,7 +545,12 @@ export class EvalChessHub extends DurableObject {
     try {
       const clampElo = (v) => (
         typeof v === 'number' && Number.isFinite(v)
-          ? Math.max(100, Math.min(3500, Math.round(v)))
+          ? Math.max(100, Math.min(4000, Math.round(v)))
+          : null
+      );
+      const cleanTitle = (v) => (
+        typeof v === 'string' && v.trim()
+          ? v.trim().slice(0, 16)
           : null
       );
 
@@ -564,6 +570,11 @@ export class EvalChessHub extends DurableObject {
             account.elo = nextElo;
             changed = true;
           }
+          const hasTitleField = Object.prototype.hasOwnProperty.call(msg, 'title');
+          if (hasTitleField) {
+            account.title = cleanTitle(msg.title);
+            changed = true;
+          }
           if (!changed) break;
           this.updateAccount(ip, account.name, account.color, account.elo ?? 1200);
           this.send(ws, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
@@ -574,10 +585,26 @@ export class EvalChessHub extends DurableObject {
               me.name = account.name;
               me.color = account.color;
               me.elo = account.elo ?? 1200;
+              if (hasTitleField) me.title = account.title ?? null;
               this.saveRoom(room);
               this.broadcastState(room, 'room_state');
             }
           }
+          break;
+        }
+
+        case 'admin_update_player': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          if (!room) break;
+          const target = room.players.find(p => p.id === String(msg.targetPlayerId || ''));
+          if (!target) break;
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) target.elo = nextElo;
+          if (Object.prototype.hasOwnProperty.call(msg, 'title')) {
+            target.title = cleanTitle(msg.title);
+          }
+          this.saveRoom(room);
+          this.broadcastState(room, 'room_state');
           break;
         }
 

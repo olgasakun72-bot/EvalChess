@@ -8,7 +8,9 @@ import {
   findMateInOne,
   isPieceEnPrise,
   maxProfitableThreatValue,
+  type EvalResult,
 } from './stockfish';
+import { analyzePositionStockfish } from './stockfishWasm';
 import { ICON_URLS, type IconName } from './icons';
 import type { MoveClassification } from './types';
 
@@ -516,4 +518,175 @@ export function evaluatePlayedMoveAsync(
     promotion,
     () => evaluatePlayedMove(fenBefore, from, to, promotion),
   );
+}
+
+/**
+ * Classify a move using REAL Stockfish 19 NNUE WASM evaluations (depth 15–16)
+ * for `fenBefore` and `fenAfter`, combining exact Stockfish Centipawn Loss with
+ * Lichess Win% thresholds and Brilliant/Great/Foresight rules.
+ */
+export function classifyMoveFromStockfish(
+  fenBefore: string,
+  from: string,
+  to: string,
+  promotion: string | undefined,
+  evalBefore: EvalResult,
+  evalAfter: EvalResult,
+): {
+  classification: MoveClassification;
+  cpLoss: number;
+  winPctLoss: number;
+  evalBeforeWhite: number;
+  evalAfterWhite: number;
+  mateAfter: number | null;
+  bestMoveBefore: string;
+  bestMoveBeforeSan: string;
+} {
+  const afterGame = new Chess(fenBefore);
+  const side = afterGame.turn();
+  const sign = side === 'w' ? 1 : -1;
+  const fullMoveNum = Number(fenBefore.split(' ')[5]) || 1;
+  const mateInOneUci = findMateInOne(fenBefore);
+  const mv = afterGame.move({ from, to, promotion: promotion || 'q' });
+
+  if (!mv) {
+    return {
+      classification: null,
+      cpLoss: 0,
+      winPctLoss: 0,
+      evalBeforeWhite: evalBefore.score,
+      evalAfterWhite: evalBefore.score,
+      mateAfter: evalBefore.mate,
+      bestMoveBefore: evalBefore.bestMove,
+      bestMoveBeforeSan: evalBefore.bestMoveSan,
+    };
+  }
+
+  const playedUci = mv.from + mv.to + (mv.promotion || '');
+  const isCheckmateMove = afterGame.isCheckmate();
+  const playedWhiteScore = isCheckmateMove ? sign * 10000 : evalAfter.score;
+
+  const sideBefore = sign * evalBefore.score;
+  const sideAfter = sign * playedWhiteScore;
+  const cpLoss = isCheckmateMove ? 0 : calculateCpLoss(sideBefore, sideAfter);
+  const matchesBest = Boolean(evalBefore.bestMove && playedUci === evalBefore.bestMove);
+  const winPctLoss = isCheckmateMove || matchesBest
+    ? 0
+    : Math.max(0, winProbability(sideBefore, evalBefore.mate) - winProbability(sideAfter, evalAfter.mate));
+
+  const bestGapCp = evalBefore.secondBestScore !== null
+    ? Math.max(0, sign * (evalBefore.score - evalBefore.secondBestScore))
+    : null;
+
+  const captureSee = mv.captured
+    ? evaluateCaptureSee(fenBefore, mv.from, mv.to, mv.promotion)
+    : 0;
+  const destHangingLoss = !isCheckmateMove
+    ? evaluateDestinationHangingLoss(afterGame, mv.to)
+    : 0;
+  const isHangingPieceMove =
+    (Boolean(mv.captured) && captureSee <= -150) ||
+    (!mv.captured && destHangingLoss >= 200);
+  const isFairTradeOrRecapture = Boolean(mv.captured) && captureSee >= -30;
+
+  const isCastle = mv.flags.includes('k') || mv.flags.includes('q');
+  const isMinorDeveloping =
+    (mv.piece === 'n' || mv.piece === 'b') &&
+    ((side === 'w' && mv.from[1] === '1') || (side === 'b' && mv.from[1] === '8'));
+  const isCenterPawn = mv.piece === 'p' && OPENING_PAWN_TARGETS.has(mv.to);
+  const isNormalOpeningMove =
+    fullMoveNum <= 6 &&
+    !isHangingPieceMove &&
+    (isMinorDeveloping || isCenterPawn || isCastle);
+
+  const movedVal = PIECE_VALUES[mv.piece] || 0;
+  const capturedVal = mv.captured ? (PIECE_VALUES[mv.captured] || 0) : 0;
+  const targetStatus = isPieceEnPrise(afterGame, mv.to);
+  const profitableThreat = maxProfitableThreatValue(afterGame, side);
+  const isSacrifice =
+    movedVal >= 300 &&
+    movedVal > capturedVal &&
+    (destHangingLoss >= 220 || (targetStatus.attacked && (!targetStatus.defended || targetStatus.cheapestAttacker < movedVal))) &&
+    (sideAfter >= sideBefore - 30 || profitableThreat > movedVal || isCheckmateMove);
+
+  const beforeGame = new Chess(fenBefore);
+  const wasAttackedBefore = evaluateDestinationHangingLoss(beforeGame, mv.from) >= 150;
+  const isSafeRetreat = !mv.captured && wasAttackedBefore && destHangingLoss === 0;
+  const isQuietProphylaxis =
+    !mv.captured &&
+    !mv.san.includes('+') &&
+    !isHangingPieceMove &&
+    (isCastle || isSafeRetreat || (mv.piece === 'p' && (mv.to === 'h3' || mv.to === 'a3' || mv.to === 'h6' || mv.to === 'a6')));
+
+  const missedMateInOne = Boolean(mateInOneUci && !isCheckmateMove);
+
+  const classification = classifyDetailedMove({
+    cpLoss,
+    playedUci,
+    bestUci: evalBefore.bestMove,
+    bestGapCp,
+    isSacrifice,
+    isProphylactic: isQuietProphylaxis,
+    evalBeforeSide: sideBefore,
+    evalAfterSide: sideAfter,
+    isHangingPieceMove,
+    isFairTradeOrRecapture,
+    isNormalOpeningMove,
+    isCheckmateMove,
+    missedMateInOne,
+  });
+
+  return {
+    classification,
+    cpLoss,
+    winPctLoss,
+    evalBeforeWhite: evalBefore.score,
+    evalAfterWhite: playedWhiteScore,
+    mateAfter: isCheckmateMove ? 0 : evalAfter.mate,
+    bestMoveBefore: evalBefore.bestMove,
+    bestMoveBeforeSan: evalBefore.bestMoveSan,
+  };
+}
+
+/**
+ * Real Stockfish 19 WASM (depth 15–16) move evaluation for live move lists and replays.
+ * Uses FEN cache when `fenBefore` was already analyzed live, falling back gracefully on error.
+ */
+export async function evaluatePlayedMoveStockfishAsync(
+  fenBefore: string,
+  from: string,
+  to: string,
+  promotion?: string,
+  depth = 15,
+) {
+  try {
+    const afterGame = new Chess(fenBefore);
+    const mv = afterGame.move({ from, to, promotion: promotion || 'q' });
+    if (!mv) return evaluatePlayedMoveAsync(fenBefore, from, to, promotion);
+    const fenAfter = afterGame.fen();
+    const evalBefore = await analyzePositionStockfish(fenBefore, {
+      depth,
+      movetimeMs: 650,
+      multiPv: 2,
+      priority: 'background',
+    });
+    const evalAfter = afterGame.isCheckmate() || afterGame.isDraw()
+      ? {
+          score: afterGame.isCheckmate() ? (mv.color === 'w' ? 10000 : -10000) : 0,
+          bestMove: '',
+          bestMoveSan: '',
+          mate: afterGame.isCheckmate() ? 0 : null,
+          depth: 0,
+          secondBestScore: null,
+        }
+      : await analyzePositionStockfish(fenAfter, {
+          depth,
+          movetimeMs: 650,
+          multiPv: 1,
+          priority: 'background',
+        });
+    return classifyMoveFromStockfish(fenBefore, from, to, mv.promotion, evalBefore, evalAfter);
+  } catch {
+    return evaluatePlayedMoveAsync(fenBefore, from, to, promotion);
+  }
 }
