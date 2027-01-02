@@ -1,0 +1,154 @@
+/* Branch features layered on top of the current main stylesheet.
+   Keep these rules after index.css so the existing themes and board animations
+   remain intact while auth, openings and small interaction details are restored. */
+
+/* Button hover, press and keyboard focus details. */
+.btn {
+  position: relative;
+  overflow: hidden;
+  transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out, box-shadow 160ms ease-out, transform 140ms ease-out;
+}
+.btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 10px rgba(79, 70, 229, 0.10);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+  box-shadow: none;
+}
+.btn:focus-visible,
+button:focus-visible {
+  outline: 3px solid rgba(79, 70, 229, 0.22);
+  outline-offset: 2px;
+}
+button {
+  transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out, box-shadow 160ms ease-out, transform 140ms ease-out;
+  -webkit-tap-highlight-color: transparent;
+}
+button:hover:not(:disabled) { filter: none; }
+button:not(.btn):hover:not(:disabled) { transform: translateY(-1px); }
+button:not(.btn):active:not(:disabled) { transform: translateY(0) scale(0.97); }
+.btn--primary:hover:not(:disabled) { background: #4338CA; }
+.btn--secondary:hover:not(:disabled) { background: #F3F4F6; border-color: #C7D2FE; color: var(--accent); }
+.btn--ghost:hover:not(:disabled) { background: var(--accent-light); color: var(--accent); }
+.chat-tab:hover:not(:disabled),
+.tab:hover:not(:disabled),
+.side-tabs button:hover:not(:disabled) {
+  background: var(--accent-light);
+  color: var(--accent);
+}
+.tab--active:hover:not(:disabled),
+.chat-tab--active:hover:not(:disabled) { background: #4338CA; color: white; }
+button.moves-panel__move:hover:not(:disabled) { background: #F3F4F6; transform: none; }
+.auth-switch-hint button:hover:not(:disabled) { transform: none; color: #4338CA; }
+.account-chip__avatar { transition: transform 160ms ease-out; }
+.account-chip:hover .account-chip__avatar { transform: scale(1.08) rotate(-4deg); }
+.archive-item { transition: background 160ms ease-out, transform 160ms ease-out, box-shadow 160ms ease-out; }
+.archive-item:hover { background: #F9FAFB; transform: translateX(3px); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04); }
+.player-card { transition: border-color 160ms ease-out, box-shadow 160ms ease-out; }
+.player-card:hover { border-color: #DDE2F5; }
+.modal__body input:focus,
+.modal__body select:focus { box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08); }
+
+/* Offline opening/gambit book. */
+.opening-indicator {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 16px 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface, #F9FAFB);
+}
+.opening-indicator--detected { background: var(--accent-light); border-color: #DDE2F5; }
+.opening-indicator__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--accent);
+  font-size: 19px;
+}
+.opening-indicator__copy { display: flex; flex-direction: column; min-width: 0; animation: opening-in 220ms ease-out; }
+.opening-indicator__eyebrow { color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: .45px; text-transform: uppercase; }
+.opening-indicator__title { margin-top: 2px; color: var(--text); font-size: 13px; line-height: 1.3; }
+.opening-indicator__subtitle { margin-top: 2px; color: var(--accent); font-size: 11px; }
+.opening-indicator__line { margin-top: 4px; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; font-size: 10px; overflow-wrap: anywhere; }
+.opening-indicator--compact { margin: 0; padding: 8px 10px; }
+
+/* Supabase account controls and profile. */
+.account-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 170px;
+  padding: 5px 9px 5px 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+}
+.account-chip--loading { cursor: default; color: var(--text-muted); }
+.account-chip:hover { border-color: #C7D2FE; background: var(--accent-light); }
+.account-chip__avatar { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; background: var(--accent); color: white; font-size: 10px; font-weight: 800; }
+.account-chip__name { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.account-modal { max-width: 520px; }
+.account-modal__hint { margin-top: 14px; color: var(--text-muted); font-size: 12px; }
+.profile-card { display: flex; align-items: center; gap: 12px; padding: 13px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface, #F9FAFB); }
+.profile-card__avatar { display: grid; place-items: center; flex: 0 0 42px; width: 42px; height: 42px; border-radius: 50%; background: var(--accent); color: white; font-size: 14px; font-weight: 800; }
+.profile-card__info { flex: 1; min-width: 0; }
+.profile-card__name { overflow: hidden; font-size: 15px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.profile-card__email { overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.profile-card__stats { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 5px; color: var(--text-muted); font-size: 11px; }
+.profile-card__stats strong { color: var(--accent); }
+.profile-card__logout { flex-shrink: 0; }
+
+.auth-modal { max-width: 450px; }
+.auth-modal__subtitle { margin-top: 4px; color: var(--text-muted); font-size: 12px; font-weight: 400; }
+.auth-mode-switch { display: flex; gap: 8px; margin-bottom: 18px; }
+.auth-mode-switch .btn { flex: 1; justify-content: center; }
+.auth-form { display: flex; flex-direction: column; gap: 13px; }
+.auth-field { display: flex; flex-direction: column; gap: 5px; margin: 0 !important; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.auth-field input { margin: 0 !important; }
+.auth-submit { width: 100%; justify-content: center; margin-top: 3px; }
+.auth-message { padding: 10px 12px; border-radius: 10px; font-size: 12px; animation: notice-in 180ms ease-out; }
+.auth-message--error { background: var(--red-light); color: var(--red); }
+.auth-message--success { background: var(--green-light); color: #166534; }
+.auth-switch-hint { margin-top: 17px; color: var(--text-muted); font-size: 12px; text-align: center; }
+.auth-switch-hint button { padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.auth-modal__hint { margin-top: 12px; color: var(--text-light); font-size: 11px; line-height: 1.45; text-align: center; }
+
+/* Captured material and legal pre-move feedback. */
+.captured-pieces { display: flex; align-items: center; gap: 6px; margin-top: 5px; min-height: 18px; }
+.captured-pieces__list { display: flex; align-items: center; flex-wrap: wrap; }
+.captured-pieces__piece { width: 18px; height: 18px; opacity: 0.72; animation: captured-pop 160ms ease-out; }
+.captured-pieces__diff { font: 700 11px 'JetBrains Mono', monospace; }
+.captured-pieces__diff--positive { color: var(--green); }
+.captured-pieces__diff--negative { color: var(--red); }
+.square--premove-from { box-shadow: inset 0 0 0 3px rgba(59, 130, 246, 0.75); }
+.square--premove-to { box-shadow: inset 0 0 0 3px rgba(239, 68, 68, 0.7); }
+.premove-note { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; color: var(--blue); font-size: 12px; }
+
+@keyframes opening-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes captured-pop { from { opacity: 0; transform: scale(.75); } to { opacity: .72; transform: scale(1); } }
+@keyframes notice-in { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: scale(1); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (max-width: 700px) {
+  .opening-indicator { margin-right: 10px; margin-left: 10px; }
+  .account-chip { max-width: 120px; }
+  .profile-card { flex-wrap: wrap; }
+}

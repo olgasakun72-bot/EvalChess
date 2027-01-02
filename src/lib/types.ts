@@ -1,11 +1,16 @@
 export type PieceColor = 'w' | 'b';
+export type SidePreference = 'random' | PieceColor;
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type GameMode = '1v1' | '2v2';
+export type BotDifficulty = 'novice' | 'amateur' | 'club' | 'master';
+export type ThemeMode = 'light' | 'night' | 'black';
+
 export type MoveClassification =
   | 'brilliant'
   | 'great'
+  | 'best'
   | 'good'
-  | 'inaccuracy'
+  | 'foresight'
   | 'mistake'
   | 'blunder'
   | null;
@@ -18,7 +23,7 @@ export interface Piece {
 export interface Player {
   id: string;
   name: string;
-  /** CSS color or team color identifier */
+  /** Deterministic avatar color derived from the player's IP */
   color: string;
   /** Chess side this player is playing; null when unassigned */
   side: PieceColor | null;
@@ -28,8 +33,9 @@ export interface Player {
   seat: number;
   isAdmin: boolean;
   isBot: boolean;
+  botDifficulty?: BotDifficulty;
+  elo?: number;
   connected: boolean;
-  rating?: number;
 }
 
 export interface RoomState {
@@ -46,8 +52,8 @@ export interface RoomState {
   status: 'waiting' | 'playing' | 'finished';
   result: string | null;
   reason?: string | null;
-  drawOffers?: string[];
   botOwnerId?: string | null;
+  botDifficulty?: BotDifficulty;
   createdAt: number;
 }
 
@@ -61,31 +67,23 @@ export interface ServerMove {
   promotion?: string;
 }
 
+export interface Premove {
+  from: string;
+  to: string;
+  promotion?: string;
+}
+
 export interface MoveRecord {
   san: string;
   from: string;
   to: string;
   color: PieceColor;
   playerIndex: number;
-  playerId?: string;
-  id?: string;
-  captured?: string;
-  movedPiece?: string;
-  promotion?: string;
-  /** Evaluation after the move, in centipawns from White's perspective. */
   evaluation: number | null;
-  /** Evaluation before the move, in centipawns from White's perspective. */
-  evalBefore?: number | null;
-  /** Best move for the position before this move (UCI). */
   bestMove: string | null;
-  /** Best move for the position after this move (UCI). */
-  nextBestMove?: string | null;
+  bestMoveSan?: string | null;
   cpLoss: number | null;
   classification: MoveClassification;
-  /** Positions before/after this move, useful for replay and mistake review. */
-  beforeFen?: string;
-  fen?: string;
-  accuracy?: number;
 }
 
 export interface Arrow {
@@ -93,6 +91,23 @@ export interface Arrow {
   to: string;
   color: string;
   teamId: number;
+  shape?: 'straight' | 'knight';
+}
+
+export interface TacticMove {
+  from: string;
+  to: string;
+  san: string;
+  color: PieceColor;
+}
+
+export interface TeamTacticPreview {
+  playerId: string;
+  playerName: string;
+  color: string;
+  fen: string;
+  moves: TacticMove[];
+  lastMove: { from: string; to: string } | null;
 }
 
 export interface ChatMessage {
@@ -116,23 +131,14 @@ export interface ArchivedGame {
   pgn: string;
   moves: MoveRecord[];
   accuracy: Record<string, number>;
-  initialFen?: string;
-  resultReason?: string;
+  eloDelta?: number;
+  newElo?: number;
 }
 
 export interface EvalState {
   score: number;
   bestMove: string;
+  bestMoveSan?: string;
   depth: number;
   mate: number | null;
-  /** True while the Web Worker is refining the current position. */
-  loading?: boolean;
-  /** False when the lightweight chess.js fallback is being displayed. */
-  engine?: boolean;
-}
-
-export interface Premove {
-  from: string;
-  to: string;
-  promotion?: string;
 }

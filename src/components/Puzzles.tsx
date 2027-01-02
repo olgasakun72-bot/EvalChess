@@ -1,170 +1,349 @@
-import { useState, useEffect, useRef } from 'react';
-import { Chess, type Move } from 'chess.js';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
-import { getRandomPuzzle, type Puzzle } from '../lib/puzzles';
-import { makeMove, moveToUci } from '../lib/game';
+import SvgIcon from './SvgIcon';
+import {
+  PUZZLES,
+  PUZZLE_CATEGORIES,
+  getPuzzlesByFilter,
+  getRandomPuzzle,
+  type Puzzle,
+  type PuzzleCategory,
+  type PuzzleDifficulty,
+} from '../lib/puzzles';
+import type { Arrow } from '../lib/types';
 import { playMove, playCapture, playGameOver, playClick } from '../lib/sounds';
 
-interface PuzzlesProps { onClose: () => void }
-type Difficulty = 'easy' | 'medium' | 'hard';
+interface PuzzlesProps {
+  onClose: () => void;
+}
 
-const SOLVED_KEY = 'evalchess_puzzle_solved_ids';
+const SOLVED_KEY = 'evalchess_solved_puzzles';
 
 function loadSolvedIds(): string[] {
   try {
-    const value = JSON.parse(localStorage.getItem(SOLVED_KEY) || '[]');
-    return Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
-  } catch { return []; }
+    const raw = localStorage.getItem(SOLVED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 export default function Puzzles({ onClose }: PuzzlesProps) {
-  const [difficulty, setDifficulty] = useState<Difficulty>('easy');
-  const [puzzle, setPuzzle] = useState<Puzzle>(() => getRandomPuzzle('easy'));
-  const [game, setGame] = useState(() => new Chess(puzzle.fen));
+  const [difficulty, setDifficulty] = useState<'all' | PuzzleDifficulty>('all');
+  const [category, setCategory] = useState<'all' | PuzzleCategory>('all');
+  const [currentPuzzle, setCurrentPuzzle] = useState<Puzzle | null>(null);
+  const [game, setGame] = useState<Chess | null>(null);
   const [moveIdx, setMoveIdx] = useState(0);
+  const [opponentReplying, setOpponentReplying] = useState(false);
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
+  const [arrows, setArrows] = useState<Arrow[]>([]);
   const [solved, setSolved] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [wrongMove, setWrongMove] = useState(false);
   const [showHint, setShowHint] = useState(false);
-  const [solvedIds, setSolvedIds] = useState<string[]>(loadSolvedIds);
   const [streak, setStreak] = useState(0);
-  const timersRef = useRef<number[]>([]);
+  const [solvedIds, setSolvedIds] = useState<string[]>(() => loadSolvedIds());
 
-  useEffect(() => () => { timersRef.current.forEach(window.clearTimeout); }, []);
+  const replyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  function later(callback: () => void, delay: number) {
-    const timer = window.setTimeout(callback, delay);
-    timersRef.current.push(timer);
-  }
+  const filteredPool = useMemo(
+    () => getPuzzlesByFilter(difficulty, category),
+    [difficulty, category],
+  );
 
-  function loadNewPuzzle(level: Difficulty = difficulty) {
-    timersRef.current.forEach(window.clearTimeout);
-    timersRef.current = [];
-    const next = getRandomPuzzle(level, puzzle.id);
-    setPuzzle(next);
-    setGame(new Chess(next.fen));
-    setMoveIdx(0);
-    setLastMove(null);
-    setSolved(false);
-    setBusy(false);
-    setWrongMove(false);
-    setShowHint(false);
-  }
+  const loadNewPuzzle = useCallback(
+    (level: 'all' | PuzzleDifficulty, cat: 'all' | PuzzleCategory, excludeId?: string) => {
+      if (replyTimerRef.current) {
+        clearTimeout(replyTimerRef.current);
+        replyTimerRef.current = null;
+      }
+      // Prefer an unsolved puzzle from the filtered pool when available
+      const pool = getPuzzlesByFilter(level, cat);
+      const unsolved = pool.filter(p => !solvedIds.includes(p.id) && p.id !== excludeId);
+      const puzzle = unsolved.length > 0
+        ? unsolved[Math.floor(Math.random() * unsolved.length)]
+        : getRandomPuzzle(level, excludeId, cat);
 
-  function handleDifficulty(level: Difficulty) {
-    setDifficulty(level);
-    setStreak(0);
-    loadNewPuzzle(level);
-  }
+      setCurrentPuzzle(puzzle);
+      setGame(new Chess(puzzle.fen));
+      setMoveIdx(0);
+      setOpponentReplying(false);
+      setLastMove(null);
+      setArrows([]);
+      setSolved(false);
+      setWrongMove(false);
+      setShowHint(false);
+    },
+    [solvedIds],
+  );
 
-  function completePuzzle() {
+  // Initial load & when filters change
+  useEffect(() => {
+    loadNewPuzzle(difficulty, category);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [difficulty, category]);
+
+  useEffect(() => () => {
+    if (replyTimerRef.current) clearTimeout(replyTimerRef.current);
+  }, []);
+
+  const markSolved = useCallback((id: string) => {
     setSolved(true);
-    setBusy(false);
-    setSolvedIds(previous => {
-      if (previous.includes(puzzle.id)) return previous;
-      const next = [...previous, puzzle.id];
-      try { localStorage.setItem(SOLVED_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+    playGameOver(true);
+    setStreak(prev => prev + 1);
+    setSolvedIds(prev => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      try { localStorage.setItem(SOLVED_KEY, JSON.stringify(next)); } catch { /* */ }
       return next;
     });
-    setStreak(value => value + 1);
-    playGameOver(true);
-  }
-
-  function showWrongMove() {
-    setWrongMove(true);
-    setStreak(0);
-    later(() => setWrongMove(false), 1400);
-  }
+  }, []);
 
   function handleMove(from: string, to: string, promotion?: string) {
-    if (solved || busy || moveIdx % 2 === 1) return;
-    const expected = puzzle.solution[moveIdx];
-    const copy = new Chess(game.fen());
-    let made: Move;
-    try { made = makeMove(copy, from, to, promotion); } catch { showWrongMove(); return; }
-    if (moveToUci(made) !== expected) { showWrongMove(); return; }
+    if (solved || opponentReplying || !game || !currentPuzzle) return;
 
-    if (made.captured) playCapture(); else playMove();
-    setGame(copy);
-    setLastMove({ from: made.from, to: made.to });
-    const next = moveIdx + 1;
-    setMoveIdx(next);
+    const expectedMove = currentPuzzle.solution[moveIdx];
+    if (!expectedMove) return;
 
-    if (next >= puzzle.solution.length) {
-      completePuzzle();
+    const madeMove = from + to + (expectedMove.length === 5 ? (promotion || 'q') : '');
+
+    const gameCopy = new Chess(game.fen());
+    let move;
+    try {
+      move = gameCopy.move({ from, to, promotion: promotion || 'q' });
+    } catch {
+      move = null;
+    }
+    if (!move) return;
+
+    const isExpected = madeMove === expectedMove;
+    const isAltMate =
+      (currentPuzzle.category === 'mate1' || currentPuzzle.category === 'mate2') &&
+      gameCopy.isCheckmate();
+
+    if (!isExpected && !isAltMate) {
+      setWrongMove(true);
+      setStreak(0);
+      setTimeout(() => setWrongMove(false), 1250);
+      playClick();
       return;
     }
 
-    // Odd plies are the forced opponent reply in our puzzle lines.  Play it
-    // automatically instead of asking the solver to move both sides.
-    if (next % 2 === 1) {
-      setBusy(true);
-      const replyUci = puzzle.solution[next];
-      later(() => {
+    if (move.captured) playCapture();
+    else playMove();
+    setGame(gameCopy);
+    setLastMove({ from, to });
+    setArrows([]);
+
+    const nextIdx = moveIdx + 1;
+    setMoveIdx(nextIdx);
+
+    if (isAltMate || nextIdx >= currentPuzzle.solution.length) {
+      markSolved(currentPuzzle.id);
+      return;
+    }
+
+    // Multi-move puzzle: auto-play opponent's reply smoothly after a crisp 420ms pause!
+    const oppUci = currentPuzzle.solution[nextIdx];
+    if (oppUci) {
+      setOpponentReplying(true);
+      const puzzleId = currentPuzzle.id;
+      const totalLen = currentPuzzle.solution.length;
+      replyTimerRef.current = setTimeout(() => {
+        const afterReply = new Chess(gameCopy.fen());
+        const rFrom = oppUci.slice(0, 2);
+        const rTo = oppUci.slice(2, 4);
+        const rPromo = oppUci[4] || undefined;
         try {
-          const replyGame = new Chess(copy.fen());
-          const reply = makeMove(replyGame, replyUci.slice(0, 2), replyUci.slice(2, 4), replyUci[4]);
-          setGame(replyGame);
-          setLastMove({ from: reply.from, to: reply.to });
-          setMoveIdx(next + 1);
-        } catch {
-          showWrongMove();
-        } finally {
-          setBusy(false);
-        }
-      }, 350);
+          const mv = afterReply.move({ from: rFrom, to: rTo, promotion: rPromo });
+          if (mv) {
+            if (mv.captured) playCapture();
+            else playMove();
+            setGame(afterReply);
+            setLastMove({ from: mv.from, to: mv.to });
+            const afterIdx = nextIdx + 1;
+            setMoveIdx(afterIdx);
+            if (afterIdx >= totalLen) {
+              markSolved(puzzleId);
+            }
+          }
+        } catch { /* */ }
+        setOpponentReplying(false);
+      }, 420);
     }
   }
 
-  const playerColor = puzzle.fen.split(/\s+/)[1] === 'b' ? 'b' : 'w';
-  const currentPly = Math.min(moveIdx + 1, puzzle.solution.length);
+  function handleArrowDraw(from: string, to: string, color?: string, shape?: 'straight' | 'knight') {
+    const c = color || '#3B82F6';
+    setArrows(prev => {
+      const exists = prev.some(a => a.from === from && a.to === to);
+      if (exists) return prev.filter(a => !(a.from === from && a.to === to));
+      return [...prev, { from, to, color: c, teamId: 0, shape }];
+    });
+  }
+
+  function handleClearArrows() {
+    setArrows([]);
+  }
+
+  if (!currentPuzzle || !game) return null;
+
+  const puzzleSide: 'w' | 'b' = currentPuzzle.fen.split(' ')[1] === 'b' ? 'b' : 'w';
+  const totalPlayerMoves = Math.ceil(currentPuzzle.solution.length / 2);
+  const currentPlayerStep = Math.min(totalPlayerMoves, Math.floor(moveIdx / 2) + 1);
+  const alreadySolvedBefore = solvedIds.includes(currentPuzzle.id);
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal puzzle-modal" onClick={event => event.stopPropagation()}>
+      <div className="modal puzzles-modal" style={{ maxWidth: 740 }} onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <h3 className="modal__title">🧩 Шахматные задачи</h3>
-          <div className="puzzle-header-stats">
-            <span>Решено: <strong>{solvedIds.length}</strong> / 18</span>
-            {streak > 1 && <span>🔥 Серия: {streak}</span>}
-            <button className="modal__close" onClick={onClose} aria-label="Закрыть">×</button>
+          <h3 className="modal__title">
+            <SvgIcon name="puzzle" size={18} /> Шахматные задачи
+          </h3>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="puzzles-stat-pill">
+              Решено: <strong>{solvedIds.length}/{PUZZLES.length}</strong>
+            </span>
+            {streak > 0 && (
+              <span className="puzzles-stat-pill puzzles-stat-pill--streak">
+                Серия: <strong>{streak}</strong>
+              </span>
+            )}
+            <button className="modal__close" onClick={onClose} aria-label="Закрыть">
+              <SvgIcon name="close" size={16} />
+            </button>
           </div>
         </div>
 
         <div className="modal__body">
-          <div className="puzzle-difficulty">
-            {(['easy', 'medium', 'hard'] as Difficulty[]).map(level => (
-              <button key={level} className={`btn btn--sm ${difficulty === level ? 'btn--primary' : 'btn--secondary'}`} onClick={() => handleDifficulty(level)}>
-                {level === 'easy' ? '🟢 Лёгкие' : level === 'medium' ? '🟡 Средние' : '🔴 Сложные'}
+          {/* Difficulty filter */}
+          <div className="puzzles-filter-row">
+            {([
+              { id: 'all', label: 'Все уровни' },
+              { id: 'easy', label: 'Лёгкие' },
+              { id: 'medium', label: 'Средние' },
+              { id: 'hard', label: 'Сложные' },
+              { id: 'master', label: 'Мастер' },
+            ] as const).map(d => (
+              <button
+                key={d.id}
+                className={`btn btn--sm ${difficulty === d.id ? 'btn--primary' : 'btn--secondary'}`}
+                onClick={() => setDifficulty(d.id)}
+              >
+                {d.label}
               </button>
             ))}
           </div>
 
-          <div className="puzzle-meta">
-            <div><strong>{puzzle.title}</strong><span> ⭐ {puzzle.rating}</span></div>
-            <div>{puzzle.theme} • Ход {currentPly} из {puzzle.solution.length}{busy ? ' • противник отвечает…' : ''}</div>
+          {/* Theme / Category filter */}
+          <div className="puzzles-category-row">
+            {PUZZLE_CATEGORIES.map(c => (
+              <button
+                key={c.id}
+                className={`puzzles-cat-chip ${category === c.id ? 'puzzles-cat-chip--active' : ''}`}
+                onClick={() => setCategory(c.id)}
+              >
+                {c.label}
+              </button>
+            ))}
           </div>
 
-          <div className="puzzle-board-wrap">
+          {/* Puzzle info header */}
+          <div className="puzzles-info-card">
+            <div className="puzzles-info-card__top">
+              <span className="puzzles-info-card__title">
+                {currentPuzzle.title}
+                {alreadySolvedBefore && !solved && (
+                  <span className="puzzles-solved-tag" title="Уже решено ранее">✓</span>
+                )}
+              </span>
+              <span className="puzzles-info-card__rating">
+                ELO {currentPuzzle.rating}
+              </span>
+            </div>
+            <div className="puzzles-info-card__meta">
+              <span>Тема: <strong>{currentPuzzle.theme}</strong></span>
+              <span>·</span>
+              <span>Ход {puzzleSide === 'w' ? 'белых' : 'чёрных'}</span>
+              {totalPlayerMoves > 1 && (
+                <>
+                  <span>·</span>
+                  <span className="puzzles-step-pill">
+                    {solved
+                      ? `Комбинация из ${totalPlayerMoves} ходов решена!`
+                      : opponentReplying
+                        ? 'Ответ соперника…'
+                        : `Ход ${currentPlayerStep} из ${totalPlayerMoves}`}
+                  </span>
+                </>
+              )}
+              <span style={{ marginLeft: 'auto', opacity: 0.75 }}>
+                В подборке: {filteredPool.length}
+              </span>
+            </div>
+          </div>
+
+          <div style={{ position: 'relative', maxWidth: 500, margin: '0 auto' }}>
             <ChessBoard
               game={game}
               onMove={handleMove}
-              disabled={solved || busy}
-              playerColor={playerColor}
+              disabled={solved || opponentReplying}
+              arrows={arrows}
+              onArrowDraw={handleArrowDraw}
+              onClearArrows={handleClearArrows}
+              playerColor={puzzleSide}
               lastMove={lastMove}
             />
-            {wrongMove && <div className="puzzle-feedback puzzle-feedback--wrong">✗ Неправильно, попробуйте ещё</div>}
-            {solved && <div className="puzzle-feedback puzzle-feedback--correct">✓ Решено!</div>}
+            {wrongMove && (
+              <div className="puzzles-toast puzzles-toast--wrong">
+                <SvgIcon name="defeat" size={18} /> Неправильный ход — попробуйте ещё!
+              </div>
+            )}
+            {solved && (
+              <div className="puzzles-toast puzzles-toast--ok">
+                <SvgIcon name="check" size={18} /> Блестяще решено!
+              </div>
+            )}
           </div>
 
-          {!solved && !showHint && <button className="btn btn--sm btn--secondary puzzle-hint-button" onClick={() => setShowHint(true)}>💡 Подсказка</button>}
-          {showHint && <div className="puzzle-hint"><strong>Подсказка:</strong> {puzzle.hint}</div>}
+          <div className="puzzles-hint-bar">
+            {!solved && !showHint && (
+              <button
+                className="btn btn--sm btn--secondary"
+                onClick={() => setShowHint(true)}
+              >
+                <SvgIcon name="analyze" size={14} /> Подсказка
+              </button>
+            )}
+            {solved && (
+              <button
+                className="btn btn--sm btn--primary"
+                onClick={() => loadNewPuzzle(difficulty, category, currentPuzzle.id)}
+              >
+                <SvgIcon name="check" size={14} /> Следующая задача
+              </button>
+            )}
+          </div>
+
+          {showHint && (
+            <div className="puzzles-hint-box">
+              <strong>Подсказка:</strong> {currentPuzzle.hint}
+            </div>
+          )}
         </div>
 
-        <div className="modal__footer puzzle-footer">
-          <button className="btn btn--secondary" onClick={() => loadNewPuzzle()}>🔄 Другая задача</button>
-          {solved ? <button className="btn btn--primary" onClick={() => loadNewPuzzle()}>Следующая →</button> : <button className="btn btn--ghost" onClick={() => { playClick(); onClose(); }}>Выйти</button>}
+        <div className="modal__footer" style={{ justifyContent: 'space-between' }}>
+          <button
+            className="btn btn--secondary"
+            onClick={() => loadNewPuzzle(difficulty, category, currentPuzzle.id)}
+          >
+            <SvgIcon name="flip" size={14} /> Другая задача
+          </button>
+          <button className="btn btn--primary" onClick={onClose}>
+            Выйти
+          </button>
         </div>
       </div>
     </div>

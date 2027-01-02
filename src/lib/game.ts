@@ -1,5 +1,5 @@
 import { Chess, type Move, type Square } from 'chess.js';
-import type { Player, PieceColor } from './types';
+import type { Player, PieceColor, ServerMove } from './types';
 
 export const START_FEN = new Chess().fen();
 export const TEAM_TURN_ORDER: { side: PieceColor; seat: number }[] = [
@@ -80,6 +80,26 @@ export function getCapturedSets(moves: CapturedMove[]): CapturedSets {
 
 export function capturedSetsFromGame(game: Chess): CapturedSets {
   return getCapturedSets(game.history({ verbose: true }));
+}
+
+/** Rebuild captured material from the authoritative move list, including older
+ * server rooms whose records did not yet contain the captured piece field. */
+export function capturedSetsFromServerMoves(moves: ServerMove[]): CapturedSets {
+  const replay = new Chess();
+  const capturedMoves: CapturedMove[] = [];
+  for (const serverMove of moves) {
+    try {
+      const move = replay.move({
+        from: serverMove.from,
+        to: serverMove.to,
+        promotion: serverMove.promotion || 'q',
+      });
+      capturedMoves.push({ color: move.color, captured: move.captured || serverMove.captured });
+    } catch {
+      break;
+    }
+  }
+  return getCapturedSets(capturedMoves);
 }
 
 const PIECE_VALUES: Record<string, number> = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 0 };
