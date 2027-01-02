@@ -22,8 +22,8 @@ import type {
 export interface BoardIntroBanner {
   whiteName: string;
   blackName: string;
-  whiteElo?: number;
-  blackElo?: number;
+  whiteElo?: number | string;
+  blackElo?: number | string;
   timeControl: string;
   mySide?: 'w' | 'b' | null;
 }
@@ -838,6 +838,7 @@ export default function ChessBoard({
 
   const attemptMove = useCallback((from: string, to: string, viaDrag = false, forceCalc = false) => {
     const useCalc = forceCalc || isCalcMode;
+    if (!useCalc && disabled) return;
     const activeGame = useCalc ? displayGame : game;
     const piece = activeGame.get(from as ChessJsSquare);
     if (piece?.type === 'p' && (to[1] === '1' || to[1] === '8')) {
@@ -852,7 +853,18 @@ export default function ChessBoard({
     } else {
       onMove(from, to);
     }
-  }, [isCalcMode, displayGame, game, executeCalcMove, onMove]);
+  }, [isCalcMode, disabled, displayGame, game, executeCalcMove, onMove]);
+
+  // Strictly prevent any leftover selection or pre-move whenever it is NOT our turn
+  useEffect(() => {
+    if (disabled && !isCalcMode) {
+      setSelected(null);
+      setLegalMoves([]);
+      setDragPiece(null);
+      setDragOver(null);
+      setPendingPromotion(null);
+    }
+  }, [disabled, isCalcMode]);
 
   const handleSquareClick = useCallback((e: React.MouseEvent, row: number, col: number) => {
     if (suppressClickRef.current) {
@@ -909,7 +921,6 @@ export default function ChessBoard({
           hoverSq: sq,
         });
       } else {
-        // Started RMB on empty square -> allows free blue arrow drag, or quick right-click clears all arrows
         setRmbPlan({
           originSq: sq,
           pieceType: null,
@@ -935,9 +946,13 @@ export default function ChessBoard({
     setDragPiece({ sq, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false, isTouch: false });
   }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, board, turn, onArrowDraw, playerColor, displayGame]);
 
-  // Global mouse listeners for Hold-RMB piece-trajectory arrow planning
+  // Keep latest state in refs so window mouse/touch listeners attach ONCE per gesture (zero lost mouseup drops!)
+  const rmbPlanRef = useRef(rmbPlan);
+  rmbPlanRef.current = rmbPlan;
+  const isRmbPlanning = rmbPlan !== null;
+
   useEffect(() => {
-    if (!rmbPlan) return;
+    if (!isRmbPlanning) return;
 
     const onMouseMove = (e: MouseEvent) => {
       const hoverSq = getSquareFromClient(e.clientX, e.clientY);
@@ -946,23 +961,22 @@ export default function ChessBoard({
 
     const onMouseUp = (e: MouseEvent) => {
       if (e.button !== 2) return;
+      const plan = rmbPlanRef.current;
+      if (!plan) return;
       const targetSq = getSquareFromClient(e.clientX, e.clientY);
 
-      if (targetSq && targetSq !== rmbPlan.originSq) {
-        if (rmbPlan.pieceType) {
-          // Started on a piece: draw arrow ONLY onto one of that piece's valid move options!
-          if (rmbPlan.targets.includes(targetSq)) {
-            onArrowDraw?.(rmbPlan.originSq, targetSq, rmbPlan.color, rmbPlan.shape);
+      if (targetSq && targetSq !== plan.originSq) {
+        if (plan.pieceType) {
+          if (plan.targets.includes(targetSq)) {
+            onArrowDraw?.(plan.originSq, targetSq, plan.color, plan.shape);
           }
         } else {
-          // Free square-to-square arrow
-          const fromVis = sqToVisualCoord(rmbPlan.originSq);
+          const fromVis = sqToVisualCoord(plan.originSq);
           const toVis = sqToVisualCoord(targetSq);
           const shape = isKnightJump(fromVis.col, fromVis.row, toVis.col, toVis.row) ? 'knight' : 'straight';
-          onArrowDraw?.(rmbPlan.originSq, targetSq, rmbPlan.color, shape);
+          onArrowDraw?.(plan.originSq, targetSq, plan.color, shape);
         }
-      } else if (!rmbPlan.pieceType && targetSq === rmbPlan.originSq && arrows.length > 0) {
-        // Quick right-click on an empty square clears drawn arrows cleanly
+      } else if (!plan.pieceType && targetSq === plan.originSq && arrows.length > 0) {
         onClearArrows?.();
       }
 
@@ -979,7 +993,7 @@ export default function ChessBoard({
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('blur', onCancel);
     };
-  }, [rmbPlan, getSquareFromClient, onArrowDraw, onClearArrows, arrows.length, sqToVisualCoord]);
+  }, [isRmbPlanning, getSquareFromClient, onArrowDraw, onClearArrows, arrows.length, sqToVisualCoord]);
 
   const handleTouchStart = useCallback((e: React.TouchEvent, row: number, col: number) => {
     if (disabled || pendingPromotion || e.touches.length !== 1) return;
@@ -991,37 +1005,54 @@ export default function ChessBoard({
     setDragPiece({ sq, startX: t.clientX, startY: t.clientY, x: t.clientX, y: t.clientY, active: false, isTouch: true });
   }, [disabled, pendingPromotion, selected, legalMoves, board, turn]);
 
-  // Global mouse & touch listeners for LMB / finger piece dragging
+  // Ref-backed LMB / Touch drag listeners: attached ONCE on mousedown/touchstart (100% immediate move registration!)
+  const dragPieceRef = useRef(dragPiece);
+  dragPieceRef.current = dragPiece;
+  const isDraggingPiece = dragPiece !== null;
+
   useEffect(() => {
-    if (!dragPiece) return;
+    if (!isDraggingPiece) return;
 
     const handleMovePos = (clientX: number, clientY: number) => {
-      const dx = clientX - dragPiece.startX;
-      const dy = clientY - dragPiece.startY;
-      const threshold = dragPiece.isTouch ? 6 : 4;
-      const isActive = dragPiece.active || Math.hypot(dx, dy) > threshold;
-      if (isActive && !dragPiece.active) {
-        setSelected(dragPiece.sq);
-        setLegalMoves(getLegalMovesFrom(dragPiece.sq));
+      const curr = dragPieceRef.current;
+      if (!curr) return;
+      const dx = clientX - curr.startX;
+      const dy = clientY - curr.startY;
+      const threshold = curr.isTouch ? 8 : 9;
+      const isActive = curr.active || Math.hypot(dx, dy) > threshold;
+      if (isActive && !curr.active) {
+        setSelected(curr.sq);
+        setLegalMoves(getLegalMovesFrom(curr.sq));
       }
-      setDragPiece(prev => prev ? { ...prev, x: clientX, y: clientY, active: prev.active || isActive } : null);
+      const next = { ...curr, x: clientX, y: clientY, active: isActive };
+      dragPieceRef.current = next;
+      setDragPiece(next);
       if (isActive) {
         setDragOver(getSquareFromClient(clientX, clientY));
       }
     };
 
     const handleFinish = (clientX: number, clientY: number, ctrlKey = false) => {
-      if (dragPiece.active) {
+      const curr = dragPieceRef.current;
+      if (curr?.active) {
         const targetSq = getSquareFromClient(clientX, clientY);
-        const moves = getLegalMovesFrom(dragPiece.sq);
+        const moves = getLegalMovesFrom(curr.sq);
         suppressClickRef.current = true;
         const wantCalc = allowCalcMode && (ctrlKey || ctrlHeld);
-        if (targetSq && targetSq !== dragPiece.sq && moves.includes(targetSq)) {
-          attemptMove(dragPiece.sq, targetSq, true, wantCalc);
+        if (targetSq && targetSq !== curr.sq && moves.includes(targetSq)) {
+          attemptMove(curr.sq, targetSq, true, wantCalc);
+          setSelected(null);
+          setLegalMoves([]);
+        } else if (targetSq === curr.sq) {
+          // Released on the same square -> keep piece selected so click-to-move never gets dropped!
+          setSelected(curr.sq);
+          setLegalMoves(moves);
+        } else {
+          setSelected(null);
+          setLegalMoves([]);
         }
-        setSelected(null);
-        setLegalMoves([]);
       }
+      dragPieceRef.current = null;
       setDragPiece(null);
       setDragOver(null);
     };
@@ -1032,23 +1063,27 @@ export default function ChessBoard({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (!dragPiece.isTouch || e.touches.length === 0) return;
+      const curr = dragPieceRef.current;
+      if (!curr?.isTouch || e.touches.length === 0) return;
       e.preventDefault();
       const t = e.touches[0];
       handleMovePos(t.clientX, t.clientY);
     };
 
     const onTouchEnd = (e: TouchEvent) => {
-      if (!dragPiece.isTouch) return;
+      const curr = dragPieceRef.current;
+      if (!curr?.isTouch) return;
       const t = e.changedTouches[0];
       if (t) handleFinish(t.clientX, t.clientY, false);
       else {
+        dragPieceRef.current = null;
         setDragPiece(null);
         setDragOver(null);
       }
     };
 
     const onTouchCancel = () => {
+      dragPieceRef.current = null;
       setDragPiece(null);
       setDragOver(null);
     };
@@ -1065,7 +1100,7 @@ export default function ChessBoard({
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchCancel);
     };
-  }, [dragPiece, attemptMove, getSquareFromClient, getLegalMovesFrom, allowCalcMode, ctrlHeld]);
+  }, [isDraggingPiece, attemptMove, getSquareFromClient, getLegalMovesFrom, allowCalcMode, ctrlHeld]);
 
   const rows = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
   const cols = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];

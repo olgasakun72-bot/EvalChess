@@ -11,7 +11,6 @@ import {
   getBadgeIconUrl,
   getBadgeLabel,
 } from '../lib/evaluation';
-import { formatEloDelta } from '../lib/elo';
 import type { ArchivedGame, Arrow, EvalState, MoveClassification, MoveRecord } from '../lib/types';
 
 interface ReplayModalProps {
@@ -231,11 +230,6 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
             <div className="replay-subtitle">
               <span>{game.date}</span>
               <span>· {game.mode === '2v2' ? '2×2' : '1×1'}</span>
-              {typeof game.eloDelta === 'number' && (
-                <span className={`replay-elo ${game.eloDelta >= 0 ? 'replay-elo--up' : 'replay-elo--down'}`}>
-                  {formatEloDelta(game.eloDelta)}
-                </span>
-              )}
             </div>
           </div>
           <button className="modal__close" onClick={onClose} aria-label="Закрыть">

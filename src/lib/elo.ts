@@ -2,6 +2,7 @@ import type { BotDifficulty } from './types';
 
 export const DEFAULT_ELO = 1200;
 const MIN_ELO = 100;
+const FIDE_MAX_RATING_DIFF = 400;
 const ELO_STORAGE_KEY = 'evalchess_elo_v1';
 
 export interface BotPreset {
@@ -71,6 +72,8 @@ export const BOT_DIFFICULTY_LIST: BotDifficulty[] = ['novice', 'amateur', 'club'
 
 export interface EloRecord {
   elo: number;
+  /** Highest rating ever achieved (FIDE rule: reaching >= 2400 locks K = 10 permanently) */
+  peakElo: number;
   games: number;
   wins: number;
   draws: number;
@@ -80,17 +83,26 @@ export interface EloRecord {
 export function loadEloRecord(): EloRecord {
   try {
     const raw = localStorage.getItem(ELO_STORAGE_KEY);
-    if (!raw) return { elo: DEFAULT_ELO, games: 0, wins: 0, draws: 0, losses: 0 };
+    if (!raw) {
+      return { elo: DEFAULT_ELO, peakElo: DEFAULT_ELO, games: 0, wins: 0, draws: 0, losses: 0 };
+    }
     const p = JSON.parse(raw);
+    const elo = typeof p.elo === 'number' && Number.isFinite(p.elo)
+      ? Math.max(MIN_ELO, Math.round(p.elo))
+      : DEFAULT_ELO;
+    const peakRaw = typeof p.peakElo === 'number' && Number.isFinite(p.peakElo)
+      ? Math.round(p.peakElo)
+      : elo;
     return {
-      elo: typeof p.elo === 'number' && Number.isFinite(p.elo) ? Math.max(MIN_ELO, Math.round(p.elo)) : DEFAULT_ELO,
+      elo,
+      peakElo: Math.max(elo, peakRaw),
       games: Math.max(0, Number(p.games) || 0),
       wins: Math.max(0, Number(p.wins) || 0),
       draws: Math.max(0, Number(p.draws) || 0),
       losses: Math.max(0, Number(p.losses) || 0),
     };
   } catch {
-    return { elo: DEFAULT_ELO, games: 0, wins: 0, draws: 0, losses: 0 };
+    return { elo: DEFAULT_ELO, peakElo: DEFAULT_ELO, games: 0, wins: 0, draws: 0, losses: 0 };
   }
 }
 
@@ -100,34 +112,45 @@ export function saveEloRecord(record: EloRecord) {
   } catch { /* */ }
 }
 
-/** Standard FIDE expected score E = 1 / (1 + 10^((R_opp - R_me)/400)) */
+/**
+ * Exact FIDE expected score:
+ *   E = 1 / (1 + 10^(clamp(R_opp - R_me, -400, 400) / 400))
+ * Any rating difference greater than 400 points is capped at exactly 400 per FIDE rules.
+ * (+200 => ~76%, +400 => ~91%)
+ */
 export function expectedScore(myElo: number, opponentElo: number): number {
-  return 1 / (1 + Math.pow(10, (opponentElo - myElo) / 400));
+  const diff = Math.max(-FIDE_MAX_RATING_DIFF, Math.min(FIDE_MAX_RATING_DIFF, opponentElo - myElo));
+  return 1 / (1 + Math.pow(10, diff / 400));
 }
 
-/** Standard FIDE K-factor: 40 provisional (<30 games), 20 regular (<2400), 10 master */
-export function kFactor(myElo: number, gamesPlayed: number): number {
+/**
+ * Exact FIDE K-factor:
+ * - K = 10: masters whose rating has EVER reached 2400 (remains 10 permanently)
+ * - K = 40: novices (first 30 games)
+ * - K = 20: regular players below 2400
+ */
+export function kFactor(myElo: number, gamesPlayed: number, peakElo: number = myElo): number {
+  if (Math.max(myElo, peakElo) >= 2400) return 10;
   if (gamesPlayed < 30) return 40;
-  if (myElo < 2400) return 20;
-  return 10;
+  return 20;
 }
 
-/** Compute exact FIDE Elo rating update */
+/**
+ * Compute exact FIDE Elo update:
+ *   ΔR = K × (S - E), where S ∈ {1, 0.5, 0}
+ *   R' = R + ΔR
+ */
 export function calculateEloChange(
   myElo: number,
   opponentElo: number,
   actualScore: 1 | 0.5 | 0,
   gamesPlayed: number,
-): { newElo: number; delta: number; expected: number } {
+  peakElo: number = myElo,
+): { newElo: number; peakElo: number; delta: number; expected: number; k: number } {
   const expected = expectedScore(myElo, opponentElo);
-  const k = kFactor(myElo, gamesPlayed);
+  const k = kFactor(myElo, gamesPlayed, peakElo);
   const rawDelta = Math.round(k * (actualScore - expected));
   const newElo = Math.max(MIN_ELO, myElo + rawDelta);
-  return { newElo, delta: newElo - myElo, expected };
-}
-
-export function formatEloDelta(delta: number): string {
-  if (delta > 0) return `+${delta} ELO`;
-  if (delta < 0) return `${delta} ELO`;
-  return `±0 ELO`;
+  const nextPeak = Math.max(peakElo, myElo, newElo);
+  return { newElo, peakElo: nextPeak, delta: newElo - myElo, expected, k };
 }

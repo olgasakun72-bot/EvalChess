@@ -441,13 +441,29 @@ wss.on('connection', (ws, req) => {
     }
 
     try {
+      const clampElo = (v) => (
+        typeof v === 'number' && Number.isFinite(v)
+          ? Math.max(100, Math.min(3500, Math.round(v)))
+          : null
+      );
+
       switch (msg.type) {
         case 'update_profile': {
-          const name = String(msg.name || '').trim().replace(/\s+/g, ' ').slice(0, 24);
-          if (name.length < 2) {
-            return send(ws, { type: 'error', message: 'Имя должно содержать минимум 2 символа' });
+          let changed = false;
+          if (typeof msg.name === 'string') {
+            const name = msg.name.trim().replace(/\s+/g, ' ').slice(0, 24);
+            if (name.length < 2) {
+              return send(ws, { type: 'error', message: 'Имя должно содержать минимум 2 символа' });
+            }
+            account.name = name;
+            changed = true;
           }
-          account.name = name;
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) {
+            account.elo = nextElo;
+            changed = true;
+          }
+          if (!changed) break;
           ipAccounts.set(ip, account);
           saveAccounts();
           send(ws, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
@@ -456,9 +472,10 @@ wss.on('connection', (ws, req) => {
             const room = rooms.get(session.roomId);
             const me = room?.players.find(p => p.id === session.playerId);
             if (me && !me.isBot) {
-              me.name = name;
+              me.name = account.name;
               me.color = account.color;
-              broadcastState(room, 'player_joined');
+              me.elo = account.elo ?? 1200;
+              broadcastState(room, 'room_state');
             }
           }
           break;
@@ -466,6 +483,12 @@ wss.on('connection', (ws, req) => {
 
         case 'create_room': {
           if (ws.session?.roomId) detachPlayer(ws);
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) {
+            account.elo = nextElo;
+            ipAccounts.set(ip, account);
+            saveAccounts();
+          }
           const mode = msg.mode === '2v2' ? '2v2' : '1v1';
           const timeControl = String(msg.timeControl || '10+5').slice(0, 10);
           const [initial] = getTimeControlSeconds(timeControl);
@@ -508,6 +531,12 @@ wss.on('connection', (ws, req) => {
         }
 
         case 'join_room': {
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) {
+            account.elo = nextElo;
+            ipAccounts.set(ip, account);
+            saveAccounts();
+          }
           const code = normalizeCode(msg.roomId);
           const room = Array.from(rooms.values()).find(r => normalizeCode(r.code) === code);
           if (!room) {
@@ -523,8 +552,9 @@ wss.on('connection', (ws, req) => {
             existing.connected = true;
             existing.name = account.name;
             existing.color = account.color;
+            existing.elo = account.elo ?? existing.elo ?? 1200;
             ws.session = { roomId: room.id, playerId: existing.id };
-            broadcastState(room, 'player_joined');
+            broadcastState(room, 'room_state');
             break;
           }
 
