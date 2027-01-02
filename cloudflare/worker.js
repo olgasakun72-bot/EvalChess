@@ -638,6 +638,8 @@ export class EvalChessHub extends DurableObject {
             to: move.to,
             color: move.color,
             playerId: active.id,
+            captured: move.captured,
+            promotion: move.promotion,
           };
           room.fen = game.fen();
           room.moves.push(record);

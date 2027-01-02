@@ -1,6 +1,7 @@
 import type { Player } from '../lib/types';
 import { BOT_PRESETS } from '../lib/elo';
 import SvgIcon from './SvgIcon';
+import CapturedPieces from './CapturedPieces';
 
 interface PlayerCardProps {
   player: Player | null;
@@ -11,6 +12,9 @@ interface PlayerCardProps {
   waitingText?: string;
   isMe?: boolean;
   isThinking?: boolean;
+  /** Pieces captured by this player's team and the material advantage. */
+  captured?: string[];
+  materialDiff?: number;
 }
 
 function initials(name: string): string {
@@ -30,6 +34,8 @@ export default function PlayerCard({
   waitingText = 'Ожидаем соперника…',
   isMe = false,
   isThinking = false,
+  captured = [],
+  materialDiff = 0,
 }: PlayerCardProps) {
   if (!player) {
     return (
@@ -76,6 +82,7 @@ export default function PlayerCard({
           )}
           {!player.connected && !player.isBot && ' · не в сети'}
         </div>
+        <CapturedPieces pieces={captured} materialDiff={materialDiff} />
       </div>
       <div className={`player-card__timer ${isActive ? 'player-card__timer--active' : ''}`}>
         {formatTimer(timer)}

@@ -44,6 +44,8 @@ export type WsResponse =
       to: string;
       color: PieceColor;
       playerId: string;
+      captured?: string;
+      promotion?: string;
       fen: string;
       moves: ServerMove[];
       activePlayerId: string | null;

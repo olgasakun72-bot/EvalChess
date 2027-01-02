@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { Chess } from 'chess.js';
+import type { User } from '@supabase/supabase-js';
 import ChessBoard, { type BoardGameEndFx } from './components/ChessBoard';
 import PlayerCard from './components/PlayerCard';
 import MovesList from './components/MovesList';
@@ -15,7 +16,14 @@ import Trainer from './components/Trainer';
 import TeamManager from './components/TeamManager';
 import ReplayModal from './components/ReplayModal';
 import SvgIcon from './components/SvgIcon';
+import OpeningIndicator from './components/OpeningIndicator';
+import { usernameFromUser } from './lib/auth-profile';
+import {
+  playMove, playCapture, playCastle, playCheck, playGameOver, playClick,
+  setSoundsEnabled,
+} from './lib/sounds';
 import { chooseBotMoveAsync, evaluatePositionAsync, evaluatePositionWithBestMove } from './lib/stockfish';
+import { capturedSetsFromServerMoves, materialAdvantage } from './lib/game';
 import { evaluatePlayedMove, evaluatePlayedMoveAsync } from './lib/evaluation';
 import {
   BOT_DIFFICULTY_LIST,
@@ -37,10 +45,14 @@ import type { IconName } from './lib/icons';
 import type {
   Player, ServerMove, MoveRecord, ChatMessage, Arrow, EvalState,
   ArchivedGame, GameMode, RoomState, PieceColor, SidePreference,
-  BotDifficulty, ThemeMode, TacticMove, TeamTacticPreview,
+  BotDifficulty, ThemeMode, TacticMove, TeamTacticPreview, Premove,
 } from './lib/types';
 
 type AppMode = 'play' | 'history' | 'puzzles' | 'trainer';
+
+// Supabase is loaded only when the account control is rendered, so it does not
+// become another large dependency in the main gameplay bundle.
+const AccountControls = lazy(() => import('./components/AccountControls'));
 
 const ARCHIVES_KEY = 'evalchess_archives';
 const PROFILE_KEY = 'evalchess_profile';
@@ -155,7 +167,15 @@ function applyOfflineMove(room: RoomState, from: string, to: string, promotion?:
     const active = activePlayerOf(room);
     const moves: ServerMove[] = [
       ...room.moves,
-      { san: move.san, from: move.from, to: move.to, color: move.color, playerId: active?.id || '' },
+      {
+        san: move.san,
+        from: move.from,
+        to: move.to,
+        color: move.color,
+        playerId: active?.id || '',
+        captured: move.captured,
+        promotion: move.promotion,
+      },
     ];
     const nextSide: PieceColor = game.turn();
     const candidates = room.players.filter(p => p.side === nextSide).sort((a, b) => a.seat - b.seat);
@@ -253,6 +273,15 @@ function pgnFromMoves(moves: ServerMove[]): string {
   return parts.join(' ');
 }
 
+function playMoveFeedback(san: string, captured: string | undefined, afterFen: string): void {
+  if (captured) playCapture();
+  else if (san.includes('O-O')) playCastle();
+  else playMove();
+  try {
+    if (new Chess(afterFen).inCheck()) window.setTimeout(() => playCheck(), 100);
+  } catch { /* ignore an invalid FEN */ }
+}
+
 function reasonToRussian(reason?: string | null): string {
   switch (reason) {
     case 'checkmate': return 'Мат';
@@ -274,6 +303,12 @@ const THEME_TITLE: Record<ThemeMode, string> = {
 };
 
 function AppInner() {
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [soundsEnabled, setSoundsEnabledState] = useState(() => {
+    try { return localStorage.getItem('evalchess_sounds') !== 'off'; } catch { return true; }
+  });
+  const authDisplayName = authUser ? usernameFromUser(authUser) : '';
+
   useEffect(() => {
     recordPageView();
     recordTodayVisit();
@@ -289,6 +324,7 @@ function AppInner() {
   const [offlineRoom, setOfflineRoom] = useState<RoomState | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [arrows, setArrows] = useState<Arrow[]>([]);
+  const [premove, setPremove] = useState<Premove | null>(null);
   const [evalState, setEvalState] = useState<EvalState | null>(null);
   const [calcPreviewFen, setCalcPreviewFen] = useState<string | null>(null);
   const [analyzedMoves, setAnalyzedMoves] = useState<MoveRecord[]>([]);
@@ -303,6 +339,7 @@ function AppInner() {
   const [botThinking, setBotThinking] = useState(false);
   const [rightTab, setRightTab] = useState<'moves' | 'chat'>('moves');
   const [reviewIndex, setReviewIndex] = useState(-1);
+  const [boardFlipped, setBoardFlipped] = useState(false);
   const [archives, setArchives] = useState<ArchivedGame[]>(loadArchives);
   const [replayGame, setReplayGame] = useState<ArchivedGame | null>(null);
   const [nicknameInput, setNicknameInput] = useState(() => loadLocalProfile().name);
@@ -312,6 +349,7 @@ function AppInner() {
   const lastArchivedGameRef = useRef<ArchivedGame | null>(null);
   const manualLeaveRef = useRef(false);
   const pendingBotDiffRef = useRef<BotDifficulty | null>(null);
+  const premoveExecutingRef = useRef(false);
   const [remoteTactic, setRemoteTactic] = useState<TeamTacticPreview | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gameOverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -326,6 +364,17 @@ function AppInner() {
 
   latestRoomRef.current = room;
   latestOfflineRef.current = offlineRoom;
+
+  useEffect(() => {
+    setSoundsEnabled(soundsEnabled);
+    try { localStorage.setItem('evalchess_sounds', soundsEnabled ? 'on' : 'off'); } catch { /* storage may be disabled */ }
+  }, [soundsEnabled]);
+
+  useEffect(() => {
+    // Keep the authorized account name in the room, including after reconnect.
+    if (!authDisplayName || !isWsConnected()) return;
+    sendWs({ type: 'update_profile', name: authDisplayName });
+  }, [authDisplayName, wsStatus]);
 
   const notify = useCallback((text: string, error = false) => {
     setToast({ text, error });
@@ -345,7 +394,7 @@ function AppInner() {
   const handleServerMessage = useCallback((msg: WsResponse) => {
     switch (msg.type) {
       case 'profile': {
-        const next = { name: msg.name, color: msg.color };
+        const next = { name: authDisplayName || msg.name, color: msg.color };
         setProfile(next);
         setNicknameInput(next.name);
         try { localStorage.setItem(PROFILE_KEY, JSON.stringify(next)); } catch { /* */ }
@@ -359,6 +408,7 @@ function AppInner() {
         if (isNewRoom) {
           setChatMessages([]);
           setArrows([]);
+          setPremove(null);
           setRemoteTactic(null);
           setLastEloDelta(null);
         }
@@ -391,6 +441,7 @@ function AppInner() {
         setRoom(null);
         setChatMessages([]);
         setArrows([]);
+        setPremove(null);
         setLastEloDelta(null);
         setShowGameOverModal(false);
         setIncomingDrawOffer(null);
@@ -415,10 +466,12 @@ function AppInner() {
         });
         setReviewIndex(-1);
         setArrows([]);
+        if (msg.playerId === latestRoomRef.current?.myPlayerId) setPremove(null);
         setRemoteTactic(null);
         setConfirmResign(false);
         setIncomingDrawOffer(null);
         setDrawOfferedByMe(false);
+        playMoveFeedback(msg.san, msg.captured, msg.fen);
         break;
       }
       case 'draw_offered': {
@@ -486,7 +539,7 @@ function AppInner() {
         break;
       }
     }
-  }, [notify]);
+  }, [notify, authDisplayName]);
 
   useEffect(() => {
     const offMsg = onWsMessage(handleServerMessage);
@@ -777,9 +830,18 @@ function AppInner() {
       setBotThinking(false);
       const latest = latestOfflineRef.current;
       if (!mv || !latest || latest.result || latest.fen !== targetFen) return;
-      setOfflineRoom(prev => (prev && !prev.result && prev.fen === targetFen)
-        ? applyOfflineMove(prev, mv.from, mv.to, mv.promotion)
-        : prev);
+      setOfflineRoom(prev => {
+        if (!prev || prev.result || prev.fen !== targetFen) return prev;
+        const next = applyOfflineMove(prev, mv.from, mv.to, mv.promotion);
+        if (next) {
+          try {
+            const replay = new Chess(prev.fen);
+            const move = replay.move({ from: mv.from, to: mv.to, promotion: mv.promotion || 'q' });
+            playMoveFeedback(move.san, move.captured, next.fen);
+          } catch { /* keep the authoritative move even if feedback fails */ }
+        }
+        return next;
+      });
     });
 
     return () => {
@@ -799,6 +861,8 @@ function AppInner() {
     const outcome: 'win' | 'loss' | 'draw' = effectiveRoom.result === 'draw'
       ? 'draw'
       : (whiteWon ? (mySide === 'b' ? 'loss' : 'win') : (mySide === 'w' ? 'loss' : 'win'));
+
+    playGameOver(outcome === 'win');
 
     const opponents = effectiveRoom.players.filter(p => p.side && p.side !== mySide);
     const oppElos = opponents.map(op => {
@@ -931,6 +995,8 @@ function AppInner() {
     setIncomingDrawOffer(null);
     setDrawOfferedByMe(false);
     setReviewIndex(-1);
+    setPremove(null);
+    setBoardFlipped(false);
     setReplayGame(null);
     setLastEloDelta(null);
     setAppMode('play');
@@ -939,8 +1005,9 @@ function AppInner() {
       updatePrefs({ botDifficulty: vsBot });
     }
 
-    if (nickname && nickname !== profile.name && isWsConnected()) {
-      sendWs({ type: 'update_profile', name: nickname });
+    const roomName = authDisplayName || nickname || profile.name;
+    if (roomName && roomName !== profile.name && isWsConnected()) {
+      sendWs({ type: 'update_profile', name: roomName });
     }
     if (isWsConnected()) {
       pendingBotDiffRef.current = mode === '1v1' && vsBot ? vsBot : null;
@@ -951,7 +1018,7 @@ function AppInner() {
       sendWs({ type: 'create_room', mode, timeControl, preferredSide });
     } else {
       const local = createOfflineRoom(
-        { ...profile, name: nickname || profile.name },
+        { ...profile, name: roomName },
         mode,
         timeControl,
         preferredSide,
@@ -965,7 +1032,7 @@ function AppInner() {
       setOfflineRoom(local);
       notify(vsBot ? `Запущена партия с ботом (${BOT_PRESETS[vsBot].label})` : 'Сервер не подключён — запущена локальная партия');
     }
-  }, [profile, prefs.defaultSide, eloRecord.elo, notify, updatePrefs]);
+  }, [profile, authDisplayName, prefs.defaultSide, eloRecord.elo, notify, updatePrefs]);
 
   const handleResign = useCallback(() => {
     if (!effectiveRoom || effectiveRoom.result || effectiveRoom.status !== 'playing') return;
@@ -1048,6 +1115,7 @@ function AppInner() {
     setDrawOfferedByMe(false);
     setLastEloDelta(null);
     setReviewIndex(-1);
+    setPremove(null);
     setArrows([]);
     setRemoteTactic(null);
 
@@ -1098,6 +1166,7 @@ function AppInner() {
     setConfirmResign(false);
     setIncomingDrawOffer(null);
     setDrawOfferedByMe(false);
+    setPremove(null);
     if (isWsConnected()) {
       sendWs({ type: 'leave_room' });
     } else {
@@ -1138,11 +1207,40 @@ function AppInner() {
     if (offlineRoom) {
       const next = applyOfflineMove(offlineRoom, from, to, promotion);
       if (!next) return false;
+      try {
+        const replay = new Chess(offlineRoom.fen);
+        const move = replay.move({ from, to, promotion: promotion || 'q' });
+        playMoveFeedback(move.san, move.captured, next.fen);
+      } catch { /* the move was already validated by applyOfflineMove */ }
       setOfflineRoom(next);
       return true;
     }
     return false;
   }, [effectiveRoom, reviewIndex, mySide, room, offlineRoom]);
+
+  // Execute a queued pre-move only when this exact player is active and the
+  // move is legal on the authoritative/current position. Opponent moves may
+  // make it illegal; in that case it is cancelled instead of being sent.
+  useEffect(() => {
+    if (!premove || !effectiveRoom || effectiveRoom.result || reviewIndex >= 0 || premoveExecutingRef.current) return;
+    const active = activePlayerOf(effectiveRoom);
+    if (!active || active.id !== effectiveRoom.myPlayerId || !mySide || effectiveRoom.fen.split(' ')[1] !== mySide) return;
+
+    try {
+      const test = new Chess(effectiveRoom.fen);
+      test.move({ from: premove.from, to: premove.to, promotion: premove.promotion || 'q' });
+    } catch {
+      setPremove(null);
+      notify('Предход стал нелегальным и был отменён', true);
+      return;
+    }
+
+    premoveExecutingRef.current = true;
+    const sent = handleMove(premove.from, premove.to, premove.promotion);
+    setPremove(null);
+    premoveExecutingRef.current = false;
+    if (!sent) notify('Не удалось выполнить предход', true);
+  }, [premove, effectiveRoom, mySide, reviewIndex, handleMove, notify]);
 
   const handlePlayWithBot = useCallback((difficulty: BotDifficulty = prefs.botDifficulty) => {
     const preset = BOT_PRESETS[difficulty] || BOT_PRESETS.club;
@@ -1255,7 +1353,7 @@ function AppInner() {
   }, [room]);
 
   const handleSaveNickname = useCallback((overrideName?: string) => {
-    const name = (overrideName ?? nicknameInput).trim();
+    const name = authDisplayName || (overrideName ?? nicknameInput).trim();
     if (name.length < 2) {
       notify('Имя должно содержать минимум 2 символа', true);
       return;
@@ -1272,8 +1370,8 @@ function AppInner() {
         players: prev.players.map(p => p.id === prev.myPlayerId ? { ...p, name } : p),
       } : null);
     }
-    notify('Ник сохранён для вашего IP');
-  }, [nicknameInput, profile, notify]);
+    notify(authDisplayName ? 'Используется имя вашего аккаунта' : 'Ник сохранён для вашего IP');
+  }, [nicknameInput, profile, notify, authDisplayName]);
 
   useEffect(() => {
     if (prefs.theme === 'light') {
@@ -1303,6 +1401,17 @@ function AppInner() {
     try { return new Chess(displayedFen); }
     catch { return new Chess(); }
   }, [displayedFen]);
+
+  // Opening detection needs SAN/UCI history, not just a FEN snapshot.
+  const openingGame = useMemo(() => {
+    const replay = new Chess();
+    for (const move of effectiveRoom?.moves || []) {
+      try {
+        replay.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
+      } catch { break; }
+    }
+    return replay;
+  }, [effectiveRoom?.roomId, effectiveRoom?.moves]);
 
   const displayedMoveIdx = useMemo(() => {
     if (!effectiveRoom?.moves.length) return -1;
@@ -1346,9 +1455,19 @@ function AppInner() {
 
   const activePlayer = activePlayerOf(effectiveRoom);
   const playerColor: PieceColor = mySide || 'w';
+  const boardOrientation: PieceColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
   const bottomSide: PieceColor = playerColor;
   const topSide: PieceColor = playerColor === 'w' ? 'b' : 'w';
   const is2v2 = effectiveRoom?.mode === '2v2';
+  const captured = useMemo(
+    () => capturedSetsFromServerMoves(effectiveRoom?.moves || []),
+    [effectiveRoom?.roomId, effectiveRoom?.moves],
+  );
+  const capturedFor = (player: Player | null) => {
+    const by = player?.side === 'w' ? captured.white : player?.side === 'b' ? captured.black : [];
+    const against = player?.side === 'w' ? captured.black : player?.side === 'b' ? captured.white : [];
+    return { pieces: by, diff: materialAdvantage(by, against) };
+  };
 
   const sideSlots = (side: PieceColor): (Player | null)[] => {
     const count = is2v2 ? 2 : 1;
@@ -1482,6 +1601,23 @@ function AppInner() {
           <VisitorCounter />
         </div>
         <div className="top-bar__actions">
+          <Suspense fallback={<span className="account-chip account-chip--loading">Аккаунт…</span>}>
+            <AccountControls onUserChange={setAuthUser} />
+          </Suspense>
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost sound-toggle"
+            onClick={() => {
+              const next = !soundsEnabled;
+              setSoundsEnabledState(next);
+              setSoundsEnabled(next);
+              if (next) playClick();
+            }}
+            title={soundsEnabled ? 'Выключить звук' : 'Включить звук'}
+            aria-label={soundsEnabled ? 'Выключить звук' : 'Включить звук'}
+          >
+            {soundsEnabled ? '🔊' : '🔇'}
+          </button>
           <div className="segmented">
             <button
               className={`btn btn--sm ${appMode === 'play' ? 'btn--primary' : 'btn--ghost'}`}
@@ -1568,6 +1704,8 @@ function AppInner() {
                   <PlayerCard
                     key={`top-${idx}`}
                     player={slot}
+                    captured={slot ? capturedFor(slot).pieces : []}
+                    materialDiff={slot ? capturedFor(slot).diff : 0}
                     isActive={Boolean(slot && activePlayer?.id === slot.id && effectiveRoom?.status === 'playing')}
                     timer={effectiveRoom?.timers[topSide === 'w' ? 0 : 1] ?? 600}
                     position="top"
@@ -1583,10 +1721,21 @@ function AppInner() {
                   game={boardGame}
                   onMove={handleMove}
                   disabled={!canMove}
+                  myColor={mySide || undefined}
+                  premoveEnabled={Boolean(
+                    effectiveRoom && isGameActive && reviewIndex === -1 && mySide &&
+                    (room ? isWsConnected() : true),
+                  )}
+                  premove={premove}
+                  onPremove={value => {
+                    setPremove(value);
+                    notify('Предход сохранён');
+                  }}
                   arrows={arrows}
                   onArrowDraw={handleArrowDraw}
                   onClearArrows={handleClearArrows}
                   playerColor={playerColor}
+                  orientation={boardOrientation}
                   lastMove={lastMove}
                   moveBadge={lastMoveBadge}
                   coordinates={prefs.showCoordinates}
@@ -1601,6 +1750,13 @@ function AppInner() {
                   introBanner={introBanner}
                   gameEndFx={gameEndFx}
                 />
+
+                {premove && (
+                  <div className="premove-note" role="status">
+                    <span>Предход: {premove.from}→{premove.to}{premove.promotion ? `=${premove.promotion}` : ''}</span>
+                    <button type="button" className="btn btn--sm btn--ghost" onClick={() => setPremove(null)}>Отменить</button>
+                  </div>
+                )}
 
                 {reviewIndex >= 0 && (
                   <div className="board-overlay-pill board-overlay-pill--review">
@@ -1634,11 +1790,24 @@ function AppInner() {
                 )}
               </div>
 
+              <button
+                type="button"
+                className="btn btn--sm btn--secondary board-flip-button"
+                onClick={() => setBoardFlipped(value => !value)}
+                title={boardFlipped ? 'Вернуть исходную ориентацию доски' : 'Перевернуть доску'}
+                aria-pressed={boardFlipped}
+              >
+                <SvgIcon name="flip" size={14} />
+                {boardFlipped ? 'Исходная ориентация' : 'Перевернуть доску'}
+              </button>
+
               <div className={is2v2 ? 'player-cards-row' : undefined}>
                 {bottomSlots.map((slot, idx) => (
                   <PlayerCard
                     key={`bot-${idx}`}
                     player={slot}
+                    captured={slot ? capturedFor(slot).pieces : []}
+                    materialDiff={slot ? capturedFor(slot).diff : 0}
                     isActive={Boolean(slot && activePlayer?.id === slot.id && effectiveRoom?.status === 'playing')}
                     timer={effectiveRoom?.timers[bottomSide === 'w' ? 0 : 1] ?? 600}
                     position="bottom"
@@ -1758,6 +1927,8 @@ function AppInner() {
                   </div>
                 </div>
 
+                <OpeningIndicator game={openingGame} />
+
                 {/* Incoming online Draw Offer banner */}
                 {incomingDrawOffer && isGameActive && (
                   <div className="draw-offer-banner">
@@ -1800,6 +1971,7 @@ function AppInner() {
                     messages={chatMessages}
                     onSend={handleChatSend}
                     mySide={mySide}
+                    teamEnabled={is2v2}
                   />
                 )}
 
@@ -2027,7 +2199,7 @@ function AppInner() {
         <CreateRoomModal
           onClose={() => setShowCreateModal(false)}
           onCreate={handleCreateRoom}
-          profileName={profile.name || nicknameInput}
+          profileName={authDisplayName || profile.name || nicknameInput}
           defaultSide={prefs.defaultSide}
           defaultBotDifficulty={prefs.botDifficulty}
         />

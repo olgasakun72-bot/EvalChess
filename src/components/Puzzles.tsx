@@ -12,6 +12,7 @@ import {
   type PuzzleDifficulty,
 } from '../lib/puzzles';
 import type { Arrow } from '../lib/types';
+import { playMove, playCapture, playGameOver, playClick } from '../lib/sounds';
 
 interface PuzzlesProps {
   onClose: () => void;
@@ -90,6 +91,7 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
 
   const markSolved = useCallback((id: string) => {
     setSolved(true);
+    playGameOver(true);
     setStreak(prev => prev + 1);
     setSolvedIds(prev => {
       if (prev.includes(id)) return prev;
@@ -125,9 +127,12 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
       setWrongMove(true);
       setStreak(0);
       setTimeout(() => setWrongMove(false), 1250);
+      playClick();
       return;
     }
 
+    if (move.captured) playCapture();
+    else playMove();
     setGame(gameCopy);
     setLastMove({ from, to });
     setArrows([]);
@@ -154,6 +159,8 @@ export default function Puzzles({ onClose }: PuzzlesProps) {
         try {
           const mv = afterReply.move({ from: rFrom, to: rTo, promotion: rPromo });
           if (mv) {
+            if (mv.captured) playCapture();
+            else playMove();
             setGame(afterReply);
             setLastMove({ from: mv.from, to: mv.to });
             const afterIdx = nextIdx + 1;

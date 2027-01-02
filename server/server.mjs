@@ -611,6 +611,8 @@ wss.on('connection', (ws, req) => {
             to: move.to,
             color: move.color,
             playerId: active.id,
+            captured: move.captured,
+            promotion: move.promotion,
           };
           room.moves.push(record);
 

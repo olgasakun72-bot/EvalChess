@@ -63,6 +63,14 @@ export interface ServerMove {
   to: string;
   color: PieceColor;
   playerId: string;
+  captured?: string;
+  promotion?: string;
+}
+
+export interface Premove {
+  from: string;
+  to: string;
+  promotion?: string;
 }
 
 export interface MoveRecord {
