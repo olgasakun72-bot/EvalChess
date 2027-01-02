@@ -117,7 +117,13 @@ function roomStatus(room) {
   if (!chaosReady(room)) return 'waiting';
   const hasW = room.players.some(p => p.side === 'w');
   const hasB = room.players.some(p => p.side === 'b');
-  return hasW && hasB ? 'playing' : 'waiting';
+  if (!hasW || !hasB) return 'waiting';
+  const isStarted = room.started === true || room.moves.length > 0;
+  return isStarted ? 'playing' : 'waiting';
+}
+
+function requiredRematchVoters(room) {
+  return room.players.filter(p => !p.isBot && p.side);
 }
 
 const BOT_META = {
@@ -180,7 +186,10 @@ function serializeRoom(room, recipientId = null) {
     botOwnerId: room.botOwnerId ?? null,
     botDifficulty: room.botDifficulty ?? null,
     chaos: room.chaos ?? null,
+    started: Boolean(room.started || room.moves.length > 0),
+    rematchVotes: Array.isArray(room.rematchVotes) ? room.rematchVotes : [],
     turnStartedAt: status === 'playing' ? (room.turnStartedAt || room.lastTickAt || room.createdAt) : null,
+    lastActivityAt: status === 'playing' ? (room.lastActivityAt || room.turnStartedAt || room.lastTickAt || room.createdAt) : null,
     inactivityAbortMs: INACTIVITY_ABORT_MS,
     serverNow: now,
     createdAt: room.createdAt,
@@ -370,18 +379,19 @@ export class EvalChessHub extends DurableObject {
     for (const room of [...this.rooms.values()]) {
       let changed = false;
 
-      // Auto-abort active game if a human player disconnected for >= 60s or failed to move for >= 60s
+      // Auto-abort active game ONLY if a human player disconnected >= 60s or had zero mouse/input activity >= 60s
       if (roomStatus(room) === 'playing' && !room.result) {
         const longDisconnected = room.players.some(
           p => !p.connected && !p.isBot && p.disconnectedAt && (now - p.disconnectedAt) >= INACTIVITY_ABORT_MS,
         );
         const active = getActivePlayer(room);
-        const turnStart = room.turnStartedAt || room.lastTickAt || room.createdAt;
-        const turnTimedOut = Boolean(active && !active.isBot && (now - turnStart) >= INACTIVITY_ABORT_MS);
+        const lastAct = room.lastActivityAt || room.turnStartedAt || room.lastTickAt || room.createdAt;
+        const afkTimedOut = Boolean(active && !active.isBot && (now - lastAct) >= INACTIVITY_ABORT_MS);
 
-        if (longDisconnected || turnTimedOut) {
+        if (longDisconnected || afkTimedOut) {
           room.result = 'aborted';
           room.reason = 'inactivity';
+          room.rematchVotes = [];
           this.saveRoom(room);
           this.broadcast(room, { type: 'game_over', result: 'aborted', reason: 'inactivity' });
           this.broadcastState(room, 'room_state');
@@ -413,6 +423,10 @@ export class EvalChessHub extends DurableObject {
         keepRunning = true;
         if (!room.turnStartedAt) {
           room.turnStartedAt = now;
+          changed = true;
+        }
+        if (!room.lastActivityAt) {
+          room.lastActivityAt = room.turnStartedAt || now;
           changed = true;
         }
         if (room.moves.length > 0) {
@@ -636,8 +650,11 @@ export class EvalChessHub extends DurableObject {
             botOwnerId: null,
             botDifficulty: null,
             chaos: chaosSetup.enabled ? createChaosRoomState(chaosSetup, '', applied.removedSquare) : null,
+            started: false,
+            rematchVotes: [],
             lastTickAt: null,
             turnStartedAt: null,
+            lastActivityAt: null,
             createdAt: Date.now(),
           };
 
@@ -708,6 +725,7 @@ export class EvalChessHub extends DurableObject {
           if (room.players.some(p => p.isBot)) {
             room.players = room.players.filter(p => !p.isBot);
             room.botOwnerId = null;
+            if (room.moves.length === 0) room.started = false;
           }
 
           const me = {
@@ -715,6 +733,7 @@ export class EvalChessHub extends DurableObject {
             name: account.name,
             color: account.color,
             elo: account.elo ?? 1200,
+            title: account.title ?? null,
             isAdmin: false,
             isBot: false,
             side: null,
@@ -724,9 +743,6 @@ export class EvalChessHub extends DurableObject {
           };
           assignFreeSlot(room, me);
           room.players.push(me);
-          if (roomStatus(room) === 'playing' && !room.turnStartedAt) {
-            room.turnStartedAt = Date.now();
-          }
           this.saveRoom(room);
           this.setAttachment(ws, { ip, roomId: room.id, playerId: me.id });
           this.broadcastState(room, 'player_joined');
@@ -764,12 +780,54 @@ export class EvalChessHub extends DurableObject {
           });
           room.botOwnerId = me.id;
           room.botDifficulty = diff;
-          if (roomStatus(room) === 'playing' && !room.turnStartedAt) {
-            room.turnStartedAt = Date.now();
-          }
+          // Solo vs Bot launches smoothly right away
+          const now = Date.now();
+          room.started = true;
+          room.turnStartedAt = now;
+          room.lastActivityAt = now;
+          room.lastTickAt = now;
           this.saveRoom(room);
           this.broadcastState(room, 'player_joined');
           await this.ensureAlarm();
+          break;
+        }
+
+        case 'start_game': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me || room.result) break;
+          const hasW = room.players.some(p => p.side === 'w');
+          const hasB = room.players.some(p => p.side === 'b');
+          if (!hasW || !hasB) {
+            return this.send(ws, { type: 'error', message: 'Нужны игроки за Белых и Чёрных, чтобы начать партию' });
+          }
+          if (!chaosReady(room)) {
+            return this.send(ws, { type: 'error', message: 'Сначала все игроки должны подтвердить условия Chaos Mode' });
+          }
+          const now = Date.now();
+          room.started = true;
+          room.rematchVotes = [];
+          room.turnStartedAt = now;
+          room.lastActivityAt = now;
+          room.lastTickAt = now;
+          this.saveRoom(room);
+          this.broadcastState(room, 'room_state');
+          await this.ensureAlarm();
+          break;
+        }
+
+        case 'player_activity': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          if (!room || room.result || roomStatus(room) !== 'playing') break;
+          const active = getActivePlayer(room);
+          const me = room.players.find(p => p.id === att.playerId);
+          if (!active || !me || active.id !== me.id) break;
+          const now = Date.now();
+          if (!room.lastActivityAt || now - room.lastActivityAt >= 2000) {
+            room.lastActivityAt = now;
+            this.saveRoom(room);
+            this.broadcast(room, { type: 'activity_updated', lastActivityAt: now, serverNow: now });
+          }
           break;
         }
 
@@ -849,6 +907,7 @@ export class EvalChessHub extends DurableObject {
           }
           room.lastTickAt = now;
           room.turnStartedAt = now;
+          room.lastActivityAt = now;
 
           const [, inc] = getTimeControlSeconds(room.timeControl);
           if (inc > 0) room.timers[teamOfSide(move.color)] += inc;
@@ -878,6 +937,7 @@ export class EvalChessHub extends DurableObject {
               : 'draw';
             room.result = result;
             room.reason = reason;
+            room.rematchVotes = [];
           }
 
           this.saveRoom(room);
@@ -889,6 +949,7 @@ export class EvalChessHub extends DurableObject {
             activePlayerId: getActivePlayer(room)?.id ?? null,
             timers: room.timers,
             turnStartedAt: room.turnStartedAt,
+            lastActivityAt: room.lastActivityAt,
             serverNow: now,
             result,
             reason,
@@ -1081,7 +1142,25 @@ export class EvalChessHub extends DurableObject {
 
         case 'rematch': {
           const room = att.roomId && this.rooms.get(att.roomId);
-          if (!room) break;
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me || me.isBot || !me.side || !room.result) break;
+
+          const required = requiredRematchVoters(room);
+          const votes = new Set(Array.isArray(room.rematchVotes) ? room.rematchVotes : []);
+          votes.add(me.id);
+          // Prune votes from players no longer seated
+          const validIds = new Set(required.map(p => p.id));
+          room.rematchVotes = [...votes].filter(id => validIds.has(id));
+
+          const everyoneConfirmed =
+            required.length > 0 && required.every(p => room.rematchVotes.includes(p.id));
+
+          if (!everyoneConfirmed) {
+            this.saveRoom(room);
+            this.broadcastState(room, 'room_state');
+            break;
+          }
+
           const game = new Chess();
           const chaosSetup = room.chaos?.enabled ? room.chaos : normalizeChaosSetup(null);
           const applied = applyChaosSetup(game, room.timeControl, chaosSetup);
@@ -1093,11 +1172,15 @@ export class EvalChessHub extends DurableObject {
             room.chaos.active = emptyChaosActive();
             room.chaos.removedSquare = applied.removedSquare;
           }
+          const now = Date.now();
           room.result = null;
           room.reason = null;
           room.drawOfferFrom = null;
-          room.lastTickAt = null;
-          room.turnStartedAt = roomStatus(room) === 'playing' ? Date.now() : null;
+          room.rematchVotes = [];
+          room.started = true;
+          room.lastTickAt = now;
+          room.turnStartedAt = now;
+          room.lastActivityAt = now;
           for (const p of room.players) {
             if (p.side === 'w') p.side = 'b';
             else if (p.side === 'b') p.side = 'w';
@@ -1105,6 +1188,16 @@ export class EvalChessHub extends DurableObject {
           this.saveRoom(room);
           this.broadcastState(room, 'room_state');
           await this.ensureAlarm();
+          break;
+        }
+
+        case 'cancel_rematch': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me || !room.result) break;
+          room.rematchVotes = (Array.isArray(room.rematchVotes) ? room.rematchVotes : []).filter(id => id !== me.id);
+          this.saveRoom(room);
+          this.broadcastState(room, 'room_state');
           break;
         }
       }

@@ -32,12 +32,16 @@ export type WsMessage =
   | { type: 'resign' }
   | { type: 'offer_draw' }
   | { type: 'respond_draw'; accept: boolean }
-  | { type: 'rematch' };
+  | { type: 'start_game' }
+  | { type: 'player_activity' }
+  | { type: 'rematch' }
+  | { type: 'cancel_rematch' };
 
 export type WsResponse =
   | { type: 'profile'; name: string; color: string; elo?: number }
   | { type: 'online_count'; count: number }
   | { type: 'pong' }
+  | { type: 'activity_updated'; lastActivityAt: number; serverNow: number }
   | ({ type: 'room_created' | 'room_state' | 'player_joined' } & RoomState)
   | { type: 'room_left' }
   | {
@@ -54,6 +58,7 @@ export type WsResponse =
       activePlayerId: string | null;
       timers: number[];
       turnStartedAt?: number | null;
+      lastActivityAt?: number | null;
       serverNow?: number;
       result: string | null;
       reason: string | null;
@@ -160,6 +165,8 @@ const QUEUEABLE_WS_TYPES = new Set([
   'chaos_action',
   'offer_draw',
   'respond_draw',
+  'start_game',
+  'cancel_rematch',
   'admin_update_player',
 ]);
 

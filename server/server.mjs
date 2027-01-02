@@ -313,7 +313,13 @@ function roomStatus(room) {
   if (!chaosReady(room)) return 'waiting';
   const hasWhite = room.players.some(p => p.side === 'w');
   const hasBlack = room.players.some(p => p.side === 'b');
-  return hasWhite && hasBlack ? 'playing' : 'waiting';
+  if (!hasWhite || !hasBlack) return 'waiting';
+  const isStarted = room.started === true || room.moves.length > 0;
+  return isStarted ? 'playing' : 'waiting';
+}
+
+function requiredRematchVoters(room) {
+  return room.players.filter(p => !p.isBot && p.side);
 }
 
 const INACTIVITY_ABORT_MS = 60_000;
@@ -338,7 +344,10 @@ function serializeRoom(room, recipientId = null) {
     botOwnerId: room.botOwnerId,
     botDifficulty: room.botDifficulty ?? null,
     chaos: room.chaos ?? null,
+    started: Boolean(room.started || room.moves.length > 0),
+    rematchVotes: Array.isArray(room.rematchVotes) ? room.rematchVotes : [],
     turnStartedAt: status === 'playing' ? (room.turnStartedAt || room.createdAt) : null,
+    lastActivityAt: status === 'playing' ? (room.lastActivityAt || room.turnStartedAt || room.createdAt) : null,
     inactivityAbortMs: INACTIVITY_ABORT_MS,
     serverNow: Date.now(),
     createdAt: room.createdAt,
@@ -453,23 +462,26 @@ function applyChaosAction(room, player, action) {
   return true;
 }
 
-// Server-authoritative clock + 60s inactivity auto-abort
+// Server-authoritative clock + 60s inactivity auto-abort (only when active player has ZERO mouse/input activity!)
 setInterval(() => {
   const now = Date.now();
   for (const room of rooms.values()) {
     if (roomStatus(room) !== 'playing' || room.result) continue;
     if (!room.turnStartedAt) room.turnStartedAt = now;
+    if (!room.lastActivityAt) room.lastActivityAt = room.turnStartedAt;
 
     const active = getActivePlayer(room);
     if (!active) continue;
 
-    // 60s inactivity auto-abort (no move or disconnected for 1 min)
+    // 60s AFK auto-abort (disconnected >= 60s or zero mouse/input activity >= 60s)
     const longDisconnected = room.players.some(
       p => !p.connected && !p.isBot && p.disconnectedAt && (now - p.disconnectedAt) >= INACTIVITY_ABORT_MS,
     );
-    if (longDisconnected || (!active.isBot && (now - room.turnStartedAt) >= INACTIVITY_ABORT_MS)) {
+    const lastAct = room.lastActivityAt || room.turnStartedAt;
+    if (longDisconnected || (!active.isBot && (now - lastAct) >= INACTIVITY_ABORT_MS)) {
       room.result = 'aborted';
       room.reason = 'inactivity';
+      room.rematchVotes = [];
       broadcast(room, { type: 'game_over', result: 'aborted', reason: 'inactivity' });
       broadcastState(room, 'room_state');
       continue;
@@ -635,6 +647,10 @@ wss.on('connection', (ws, req) => {
             botOwnerId: null,
             botDifficulty: null,
             chaos: chaosSetup.enabled ? createChaosRoomState(chaosSetup, '', applied.removedSquare) : null,
+            started: false,
+            rematchVotes: [],
+            turnStartedAt: null,
+            lastActivityAt: null,
             createdAt: Date.now(),
           };
 
@@ -699,15 +715,13 @@ wss.on('connection', (ws, req) => {
           if (room.players.some(p => p.isBot)) {
             room.players = room.players.filter(p => !p.isBot);
             room.botOwnerId = null;
+            if (room.moves.length === 0) room.started = false;
           }
 
           const me = makePlayer(account);
           assignFreeSlot(room, me);
           me.ws = ws;
           room.players.push(me);
-          if (roomStatus(room) === 'playing' && !room.turnStartedAt) {
-            room.turnStartedAt = Date.now();
-          }
           ws.session = { roomId: room.id, playerId: me.id };
 
           broadcastState(room, 'player_joined');
@@ -735,10 +749,48 @@ wss.on('connection', (ws, req) => {
           room.players.push(bot);
           room.botOwnerId = me.id;
           room.botDifficulty = diff;
-          if (roomStatus(room) === 'playing' && !room.turnStartedAt) {
-            room.turnStartedAt = Date.now();
-          }
+          const now = Date.now();
+          room.started = true;
+          room.turnStartedAt = now;
+          room.lastActivityAt = now;
           broadcastState(room, 'player_joined');
+          break;
+        }
+
+        case 'start_game': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me || room.result) break;
+          const hasWhite = room.players.some(p => p.side === 'w');
+          const hasBlack = room.players.some(p => p.side === 'b');
+          if (!hasWhite || !hasBlack) {
+            return send(ws, { type: 'error', message: 'Нужны игроки за Белых и Чёрных, чтобы начать партию' });
+          }
+          if (!chaosReady(room)) {
+            return send(ws, { type: 'error', message: 'Сначала все игроки должны подтвердить условия Chaos Mode' });
+          }
+          const now = Date.now();
+          room.started = true;
+          room.rematchVotes = [];
+          room.turnStartedAt = now;
+          room.lastActivityAt = now;
+          broadcastState(room, 'room_state');
+          break;
+        }
+
+        case 'player_activity': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          if (!room || room.result || roomStatus(room) !== 'playing') break;
+          const active = getActivePlayer(room);
+          const me = room.players.find(p => p.id === session.playerId);
+          if (!active || !me || active.id !== me.id) break;
+          const now = Date.now();
+          if (!room.lastActivityAt || now - room.lastActivityAt >= 2000) {
+            room.lastActivityAt = now;
+            broadcast(room, { type: 'activity_updated', lastActivityAt: now, serverNow: now });
+          }
           break;
         }
 
@@ -811,6 +863,7 @@ wss.on('connection', (ws, req) => {
 
           const now = Date.now();
           room.turnStartedAt = now;
+          room.lastActivityAt = now;
 
           const record = {
             san: move.san,
@@ -842,6 +895,7 @@ wss.on('connection', (ws, req) => {
               : 'draw';
             room.result = result;
             room.reason = reason;
+            room.rematchVotes = [];
           }
 
           broadcast(room, {
@@ -852,6 +906,7 @@ wss.on('connection', (ws, req) => {
             activePlayerId: getActivePlayer(room)?.id ?? null,
             timers: room.timers,
             turnStartedAt: room.turnStartedAt,
+            lastActivityAt: room.lastActivityAt,
             serverNow: now,
             result,
             reason,
@@ -1045,7 +1100,23 @@ wss.on('connection', (ws, req) => {
         case 'rematch': {
           const session = ws.session;
           const room = session && rooms.get(session.roomId);
-          if (!room) break;
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me || me.isBot || !me.side || !room.result) break;
+
+          const required = requiredRematchVoters(room);
+          const votes = new Set(Array.isArray(room.rematchVotes) ? room.rematchVotes : []);
+          votes.add(me.id);
+          const validIds = new Set(required.map(p => p.id));
+          room.rematchVotes = [...votes].filter(id => validIds.has(id));
+
+          const everyoneConfirmed =
+            required.length > 0 && required.every(p => room.rematchVotes.includes(p.id));
+
+          if (!everyoneConfirmed) {
+            broadcastState(room, 'room_state');
+            break;
+          }
+
           room.game = new Chess();
           const chaosSetup = room.chaos?.enabled ? room.chaos : normalizeChaosSetup(null);
           const applied = applyChaosSetup(room.game, room.timeControl, chaosSetup);
@@ -1056,15 +1127,29 @@ wss.on('connection', (ws, req) => {
             room.chaos.active = emptyChaosActive();
             room.chaos.removedSquare = applied.removedSquare;
           }
+          const now = Date.now();
           room.result = null;
           room.reason = null;
           room.drawOfferFrom = null;
-          room.turnStartedAt = roomStatus(room) === 'playing' ? Date.now() : null;
+          room.rematchVotes = [];
+          room.started = true;
+          room.turnStartedAt = now;
+          room.lastActivityAt = now;
           // Swap sides for a fair rematch!
           for (const p of room.players) {
             if (p.side === 'w') p.side = 'b';
             else if (p.side === 'b') p.side = 'w';
           }
+          broadcastState(room, 'room_state');
+          break;
+        }
+
+        case 'cancel_rematch': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me || !room.result) break;
+          room.rematchVotes = (Array.isArray(room.rematchVotes) ? room.rematchVotes : []).filter(id => id !== me.id);
           broadcastState(room, 'room_state');
           break;
         }

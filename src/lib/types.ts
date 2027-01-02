@@ -64,10 +64,16 @@ export interface RoomState {
   botDifficulty?: BotDifficulty;
   /** Optional consensual fun-mode state for a private room. */
   chaos?: ChaosRoomState | null;
-  /** Epoch ms when the current active player's turn began (for 60s inactivity auto-abort) */
+  /** Epoch ms when the current active player's turn began */
   turnStartedAt?: number | null;
+  /** Epoch ms of the active player's latest mouse/input activity (prevents abort while thinking!) */
+  lastActivityAt?: number | null;
   /** Inactivity abort threshold in ms (default 60_000) */
   inactivityAbortMs?: number;
+  /** True once players explicitly pressed «Начать партию» (or vs-bot auto-started) */
+  started?: boolean;
+  /** Player IDs who confirmed a rematch after game over (every seated human must confirm) */
+  rematchVotes?: string[];
   /** Server timestamp for synchronized timers & inactivity clocks */
   serverNow?: number;
   createdAt: number;

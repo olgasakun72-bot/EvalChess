@@ -287,7 +287,7 @@ function reasonToRussian(reason?: string | null): string {
     case 'checkmate': return 'Мат';
     case 'resign': return 'Игрок сдался';
     case 'timeout': return 'Время вышло';
-    case 'inactivity': return 'Авто-отмена: нет хода или активности более 1 минуты';
+    case 'inactivity': return 'Авто-отмена: бездействие более 1 минуты (нет движения мыши)';
     case 'agreement': return 'Ничья по соглашению';
     case 'stalemate': return 'Пат';
     case 'draw': return 'Ничья';
@@ -642,6 +642,18 @@ function AppInner() {
           setConfirmResign(false);
           setIncomingDrawOffer(null);
           setDrawOfferedByMe(false);
+        } else if (Array.isArray(msg.rematchVotes) && msg.rematchVotes.length > 0) {
+          const prevVotes = new Set(latestRoomRef.current?.rematchVotes || []);
+          const newlyAdded = msg.rematchVotes.find(id => id !== msg.myPlayerId && !prevVotes.has(id));
+          if (newlyAdded) {
+            const voter = msg.players.find(p => p.id === newlyAdded);
+            const iConfirmed = Boolean(msg.myPlayerId && msg.rematchVotes.includes(msg.myPlayerId));
+            notify(
+              iConfirmed
+                ? `${voter?.name || 'Игрок'} подтвердил(а) реванш`
+                : `${voter?.name || 'Соперник'} предлагает реванш — подтвердите!`,
+            );
+          }
         }
         setRoom(msg);
         setReviewIndex(-1);
@@ -654,6 +666,13 @@ function AppInner() {
           pendingBotDiffRef.current = null;
           sendWs({ type: 'enable_bot', difficulty: diff });
         }
+        break;
+      }
+      case 'activity_updated': {
+        if (typeof msg.serverNow === 'number') {
+          serverClockOffsetRef.current = msg.serverNow - Date.now();
+        }
+        setRoom(prev => (prev ? { ...prev, lastActivityAt: msg.lastActivityAt, serverNow: msg.serverNow } : prev));
         break;
       }
       case 'room_left': {
@@ -677,13 +696,15 @@ function AppInner() {
         }
         setRoom(prev => {
           if (!prev) return prev;
+          const syncedNow = Date.now() + serverClockOffsetRef.current;
           return {
             ...prev,
             fen: msg.fen,
             moves: msg.moves,
             activePlayerId: msg.activePlayerId,
             timers: msg.timers,
-            turnStartedAt: msg.turnStartedAt ?? Date.now() + serverClockOffsetRef.current,
+            turnStartedAt: msg.turnStartedAt ?? syncedNow,
+            lastActivityAt: msg.lastActivityAt ?? msg.turnStartedAt ?? syncedNow,
             serverNow: msg.serverNow ?? prev.serverNow,
             result: msg.result,
             reason: msg.reason,
@@ -987,8 +1008,46 @@ function AppInner() {
     return () => { cancelled = true; };
   }, [isGlobalAdmin, evalTargetFen]);
 
-  // Smooth 1s synchronized clock tick + 60s inactivity auto-abort countdown (identical for 1v1 & 2v2)
+  // Smooth 1s synchronized clock tick + 60s AFK auto-abort ONLY when active player has ZERO mouse/input activity
   const localTurnAnchorRef = useRef<{ sig: string; startedAt: number }>({ sig: '', startedAt: 0 });
+  const lastActivityPingSentRef = useRef<number>(0);
+
+  // Track real mouse / pointer / touch / keyboard activity while it is MY turn so thinking NEVER triggers abort!
+  useEffect(() => {
+    if (!room || room.result || room.status !== 'playing') return;
+    const active = activePlayerOf(room);
+    if (!active || active.isBot || active.id !== room.myPlayerId) return;
+
+    const onUserActivity = () => {
+      const now = Date.now();
+      localTurnAnchorRef.current.startedAt = now;
+      if (now - lastActivityPingSentRef.current >= 4000) {
+        lastActivityPingSentRef.current = now;
+        const syncedNow = now + serverClockOffsetRef.current;
+        setRoom(prev => (prev ? { ...prev, lastActivityAt: syncedNow } : prev));
+        if (isWsConnected()) {
+          sendWs({ type: 'player_activity' });
+        }
+      }
+    };
+
+    const opts: AddEventListenerOptions = { passive: true };
+    window.addEventListener('mousemove', onUserActivity, opts);
+    window.addEventListener('pointermove', onUserActivity, opts);
+    window.addEventListener('mousedown', onUserActivity, opts);
+    window.addEventListener('touchstart', onUserActivity, opts);
+    window.addEventListener('keydown', onUserActivity, opts);
+    window.addEventListener('wheel', onUserActivity, opts);
+    return () => {
+      window.removeEventListener('mousemove', onUserActivity);
+      window.removeEventListener('pointermove', onUserActivity);
+      window.removeEventListener('mousedown', onUserActivity);
+      window.removeEventListener('touchstart', onUserActivity);
+      window.removeEventListener('keydown', onUserActivity);
+      window.removeEventListener('wheel', onUserActivity);
+    };
+  }, [room?.roomId, room?.status, room?.result, room?.activePlayerId, room?.myPlayerId, room?.moves.length]);
+
   useEffect(() => {
     if (!room || room.result || room.status !== 'playing') {
       setInactivityRemainingSec(null);
@@ -997,15 +1056,21 @@ function AppInner() {
     const turnSig = `${room.roomId}:${room.moves.length}:${room.activePlayerId || ''}`;
     if (localTurnAnchorRef.current.sig !== turnSig) {
       localTurnAnchorRef.current = { sig: turnSig, startedAt: Date.now() };
+      lastActivityPingSentRef.current = 0;
     }
 
     const computeRemainingMs = (r: RoomState): number | null => {
       const active = activePlayerOf(r);
       if (!active || active.isBot) return null;
       const abortMs = r.inactivityAbortMs ?? 60_000;
-      if (typeof r.turnStartedAt === 'number' && r.turnStartedAt > 0) {
+      const serverAnchor = r.lastActivityAt || r.turnStartedAt;
+      const isMyTurn = active.id === r.myPlayerId;
+      if (typeof serverAnchor === 'number' && serverAnchor > 0) {
         const serverNow = Date.now() + serverClockOffsetRef.current;
-        return abortMs - (serverNow - r.turnStartedAt);
+        const effectiveAnchor = isMyTurn
+          ? Math.max(serverAnchor, localTurnAnchorRef.current.startedAt + serverClockOffsetRef.current)
+          : serverAnchor;
+        return abortMs - (serverNow - effectiveAnchor);
       }
       return abortMs - (Date.now() - localTurnAnchorRef.current.startedAt);
     };
@@ -1020,7 +1085,7 @@ function AppInner() {
         if (remMs !== null) {
           const remSec = Math.max(0, Math.ceil(remMs / 1000));
           setInactivityRemainingSec(remSec);
-          // Fallback client-side auto-abort if server hasn't closed after 62s of zero move/activity
+          // Fallback client-side AFK abort if server hasn't closed after 62s of zero mouse/input activity
           if (remMs <= -2000) {
             return {
               ...prev,
@@ -1047,7 +1112,7 @@ function AppInner() {
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [room?.roomId, room?.status, room?.result, room?.moves.length, room?.activePlayerId, room?.turnStartedAt]);
+  }, [room?.roomId, room?.status, room?.result, room?.moves.length, room?.activePlayerId, room?.turnStartedAt, room?.lastActivityAt]);
 
   // Bot reply in Live room — snappy 1-second delay + parallel Web Worker search!
   const onlineActive = activePlayerOf(room);
@@ -1329,24 +1394,45 @@ function AppInner() {
     sendWs({ type: 'respond_draw', accept });
   }, []);
 
+  const handleStartGame = useCallback(() => {
+    if (!effectiveRoom || effectiveRoom.result) return;
+    playClick();
+    sendWs({ type: 'start_game' });
+  }, [effectiveRoom]);
+
   const handleRematch = useCallback(() => {
-    if (!effectiveRoom) return;
+    if (!effectiveRoom || !effectiveRoom.result) return;
     if (gameOverTimerRef.current) {
       clearTimeout(gameOverTimerRef.current);
       gameOverTimerRef.current = null;
     }
     clearPendingMove();
-    setShowGameOverModal(false);
     setConfirmResign(false);
     setIncomingDrawOffer(null);
     setDrawOfferedByMe(false);
-    setReviewIndex(-1);
-    setArrows([]);
-    setRemoteTactic(null);
+
+    const requiredHumans = effectiveRoom.players.filter(p => !p.isBot && p.side);
+    const existingVotes = new Set(effectiveRoom.rematchVotes || []);
+    if (effectiveRoom.myPlayerId) existingVotes.add(effectiveRoom.myPlayerId);
+    const willStartImmediately = requiredHumans.length <= 1 || requiredHumans.every(p => existingVotes.has(p.id));
 
     sendWs({ type: 'rematch' });
-    notify('Реванш начался — стороны поменялись!');
+    if (willStartImmediately) {
+      setShowGameOverModal(false);
+      setReviewIndex(-1);
+      setArrows([]);
+      setRemoteTactic(null);
+      notify('Все игроки подтвердили — реванш начался!');
+    } else {
+      notify('Вы подтвердили реванш — ожидаем остальных игроков');
+    }
   }, [effectiveRoom, notify, clearPendingMove]);
+
+  const handleCancelRematch = useCallback(() => {
+    if (!effectiveRoom || !effectiveRoom.result) return;
+    sendWs({ type: 'cancel_rematch' });
+    notify('Подтверждение реванша отменено');
+  }, [effectiveRoom, notify]);
 
   const handleJoinRoom = useCallback((rawCode?: string) => {
     const code = (rawCode ?? joinCode).trim().toUpperCase();
@@ -1641,6 +1727,41 @@ function AppInner() {
     effectiveRoom.status === 'playing' &&
     !effectiveRoom.result,
   );
+
+  // Lobby gathering & explicit «Начать партию» readiness
+  const hasWhitePlayer = Boolean(effectiveRoom?.players.some(p => p.side === 'w'));
+  const hasBlackPlayer = Boolean(effectiveRoom?.players.some(p => p.side === 'b'));
+  const chaosConsentReady = useMemo(() => {
+    const ch = effectiveRoom?.chaos;
+    if (!ch?.enabled) return true;
+    const humans = (effectiveRoom?.players || []).filter(p => !p.isBot);
+    const accepted = new Set(ch.acceptedBy || []);
+    return humans.length > 0 && humans.every(p => accepted.has(p.id));
+  }, [effectiveRoom?.chaos, effectiveRoom?.players]);
+  const canStartMatch = Boolean(
+    effectiveRoom &&
+    effectiveRoom.status === 'waiting' &&
+    !effectiveRoom.result &&
+    hasWhitePlayer &&
+    hasBlackPlayer &&
+    chaosConsentReady,
+  );
+  const expectedSeats = is2v2 ? 4 : 2;
+  const seatedCount = (effectiveRoom?.players || []).filter(p => p.side).length;
+
+  // All-player rematch confirmation tracking (every seated human must confirm)
+  const rematchVoters = useMemo(
+    () => (effectiveRoom?.players || []).filter(p => !p.isBot && p.side),
+    [effectiveRoom?.players],
+  );
+  const rematchVoteSet = useMemo(
+    () => new Set(effectiveRoom?.rematchVotes || []),
+    [effectiveRoom?.rematchVotes],
+  );
+  const rematchConfirmedCount = rematchVoters.filter(p => rematchVoteSet.has(p.id)).length;
+  const rematchTotalRequired = rematchVoters.length;
+  const myRematchConfirmed = Boolean(effectiveRoom?.myPlayerId && rematchVoteSet.has(effectiveRoom.myPlayerId));
+  const otherRematchPending = rematchTotalRequired > 1 && rematchConfirmedCount > 0 && !myRematchConfirmed;
 
   // Strictly per-user local admin coach overlay arrows (NEVER enabled when !isGlobalAdmin)
   const isTeammateTurn = Boolean(
@@ -2173,13 +2294,48 @@ function AppInner() {
                     </div>
                   )}
 
+                  {canStartMatch && reviewIndex === -1 && (
+                    <div className="board-overlay-pill board-overlay-pill--start">
+                      <span>
+                        Игроки собрались ({seatedCount}/{expectedSeats})
+                      </span>
+                      <button type="button" className="btn btn--sm btn--primary" onClick={handleStartGame}>
+                        Начать партию
+                      </button>
+                    </div>
+                  )}
+
                   {effectiveRoom?.result && !showGameOverModal && (
                     <div className="board-overlay-pill board-overlay-pill--result">
                       <strong>{resultHeadline}</strong>
-                      <button className="btn btn--sm btn--primary" onClick={handleRematch}>
-                        <SvgIcon name="rematch" size={14} /> Реванш
-                      </button>
-                      <button className="btn btn--sm btn--secondary" onClick={() => setShowGameOverModal(true)}>
+                      {rematchTotalRequired > 1 ? (
+                        myRematchConfirmed ? (
+                          <>
+                            <span className="rematch-pill-status">
+                              Реванш: {rematchConfirmedCount}/{rematchTotalRequired}
+                            </span>
+                            <button type="button" className="btn btn--sm btn--ghost" onClick={handleCancelRematch}>
+                              Отменить
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className={`btn btn--sm ${otherRematchPending ? 'btn--success' : 'btn--primary'}`}
+                            onClick={handleRematch}
+                          >
+                            <SvgIcon name="rematch" size={14} />{' '}
+                            {otherRematchPending
+                              ? `Подтвердить реванш (${rematchConfirmedCount}/${rematchTotalRequired})`
+                              : 'Реванш'}
+                          </button>
+                        )
+                      ) : (
+                        <button type="button" className="btn btn--sm btn--primary" onClick={handleRematch}>
+                          <SvgIcon name="rematch" size={14} /> Реванш
+                        </button>
+                      )}
+                      <button type="button" className="btn btn--sm btn--secondary" onClick={() => setShowGameOverModal(true)}>
                         Итог
                       </button>
                     </div>
@@ -2199,7 +2355,11 @@ function AppInner() {
                     reviewIndex === -1 && (
                     <div className="board-overlay-pill board-overlay-pill--inactivity">
                       <SvgIcon name="clock" size={14} />
-                      <span>Авто-отмена без хода через {inactivityRemainingSec}с</span>
+                      <span>
+                        {activePlayer?.id === effectiveRoom.myPlayerId
+                          ? `Бездействие ${inactivityRemainingSec}с — пошевелите мышкой`
+                          : `Авто-отмена из-за бездействия через ${inactivityRemainingSec}с`}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -2263,15 +2423,21 @@ function AppInner() {
                       <div className="waiting-banner__title">
                         <SvgIcon name="clock" size={17} />
                         <span>
-                          {is2v2
-                            ? `Ожидаем игроков (${effectiveRoom.players.length}/4)`
-                            : 'Ожидаем соперника'}
+                          {canStartMatch
+                            ? `Игроки собрались (${seatedCount}/${expectedSeats}) — можно начинать!`
+                            : is2v2
+                              ? `Собираем игроков (${seatedCount}/4)`
+                              : 'Ожидаем соперника'}
                         </span>
                       </div>
                       <div className="waiting-banner__desc">
-                        Отправьте ссылку-приглашение другу или начните партию против бота нужной сложности.
+                        {canStartMatch
+                          ? (is2v2 && seatedCount < 4
+                              ? 'Обе стороны уже заполнены. Можно подождать остальных игроков, распределить команды или нажать «Начать партию» прямо сейчас.'
+                              : 'Все игроки на месте! Нажмите «Начать партию», когда будете готовы.')
+                          : 'Отправьте ссылку-приглашение другу или начните партию против бота нужной сложности.'}
                       </div>
-                      {!is2v2 && (
+                      {!is2v2 && !canStartMatch && (
                         <div className="waiting-banner__bots">
                           {BOT_DIFFICULTY_LIST.map(id => (
                             <button
@@ -2285,10 +2451,15 @@ function AppInner() {
                         </div>
                       )}
                       <div className="waiting-banner__actions">
-                        <button className="btn btn--sm btn--primary" onClick={copyInvite}>
+                        {canStartMatch && (
+                          <button type="button" className="btn btn--sm btn--primary waiting-banner__start-btn" onClick={handleStartGame}>
+                            Начать партию
+                          </button>
+                        )}
+                        <button className={`btn btn--sm ${canStartMatch ? 'btn--secondary' : 'btn--primary'}`} onClick={copyInvite}>
                           <SvgIcon name="copy" size={14} /> Скопировать ссылку
                         </button>
-                        {!is2v2 && (
+                        {!is2v2 && !canStartMatch && (
                           <button className="btn btn--sm btn--secondary" onClick={() => handlePlayWithBot(prefs.botDifficulty)}>
                             <SvgIcon name="bot" size={15} /> Играть с ботом ({BOT_PRESETS[prefs.botDifficulty].label})
                           </button>
@@ -2595,10 +2766,64 @@ function AppInner() {
               </div>
             </div>
 
+            {rematchTotalRequired > 1 && rematchConfirmedCount > 0 && (
+              <div className="rematch-votes-box" aria-live="polite">
+                <div className="rematch-votes-box__title">
+                  Подтверждение реванша ({rematchConfirmedCount}/{rematchTotalRequired})
+                </div>
+                <div className="rematch-votes-box__chips">
+                  {rematchVoters.map(player => {
+                    const ready = rematchVoteSet.has(player.id);
+                    return (
+                      <span
+                        key={player.id}
+                        className={`rematch-vote-chip ${ready ? 'is-ready' : 'is-waiting'}`}
+                      >
+                        <span aria-hidden="true">{ready ? '✓' : '…'}</span>
+                        <span>{player.name}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="game-over-modal__actions">
-              <button className="btn btn--primary game-over-modal__rematch" onClick={handleRematch}>
-                <SvgIcon name="rematch" size={17} /> Реванш
-              </button>
+              {rematchTotalRequired > 1 ? (
+                myRematchConfirmed ? (
+                  <div className="game-over-rematch-wait-row">
+                    <button
+                      type="button"
+                      className="btn btn--secondary game-over-modal__rematch"
+                      disabled
+                    >
+                      <SvgIcon name="clock" size={16} /> Ожидаем игроков ({rematchConfirmedCount}/{rematchTotalRequired})
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      onClick={handleCancelRematch}
+                    >
+                      Отменить
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className={`btn ${otherRematchPending ? 'btn--success' : 'btn--primary'} game-over-modal__rematch`}
+                    onClick={handleRematch}
+                  >
+                    <SvgIcon name="rematch" size={17} />{' '}
+                    {otherRematchPending
+                      ? `Подтвердить реванш (${rematchConfirmedCount}/${rematchTotalRequired})`
+                      : 'Предложить реванш'}
+                  </button>
+                )
+              ) : (
+                <button type="button" className="btn btn--primary game-over-modal__rematch" onClick={handleRematch}>
+                  <SvgIcon name="rematch" size={17} /> Реванш
+                </button>
+              )}
               <div className="game-over-modal__secondary-row">
                 {(lastArchivedGameRef.current || currentGamePreview) && (
                   <button
