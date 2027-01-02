@@ -1285,6 +1285,9 @@ export interface EvalResult {
   bestMove: string;
   /** Strictly legal SAN move e.g. "Nf3" */
   bestMoveSan: string;
+  /** The runner-up move is useful for the admin analysis panel. */
+  secondBestMove?: string;
+  secondBestMoveSan?: string;
   /** Mate in N full moves (+ for White, - for Black), or null */
   mate: number | null;
   depth: number;
@@ -1314,7 +1317,7 @@ export function evaluatePositionWithBestMove(
   const game = new Chess(fen);
 
   if (!playedUci && fen === 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1') {
-    return { score: 25, bestMove: 'e2e4', bestMoveSan: 'e4', mate: null, depth, secondBestScore: 20 };
+    return { score: 25, bestMove: 'e2e4', bestMoveSan: 'e4', secondBestMove: 'd2d4', secondBestMoveSan: 'd4', mate: null, depth, secondBestScore: 20 };
   }
 
   const rawLegal = game.moves({ verbose: true });
@@ -1336,6 +1339,7 @@ export function evaluatePositionWithBestMove(
   const legalMoves = orderMovesAdvanced(rawLegal, state, '', 0, ctx);
 
   let bestMove = legalMoves[0];
+  let secondBestMove: Move | null = null;
   let bestSideScore = -Infinity;
   let secondSideScore = -Infinity;
   let playedSideScore: number | null = null;
@@ -1368,10 +1372,12 @@ export function evaluatePositionWithBestMove(
 
       if (sc > bestSideScore) {
         secondSideScore = bestSideScore;
+        secondBestMove = bestMove;
         bestSideScore = sc;
         bestMove = mv;
       } else if (sc > secondSideScore) {
         secondSideScore = sc;
+        secondBestMove = mv;
       }
       continue;
     }
@@ -1385,10 +1391,12 @@ export function evaluatePositionWithBestMove(
 
     if (sc > bestSideScore) {
       secondSideScore = bestSideScore;
+      secondBestMove = bestMove;
       bestSideScore = sc;
       bestMove = mv;
     } else if (sc > secondSideScore) {
       secondSideScore = sc;
+      secondBestMove = mv;
     }
   }
 
@@ -1400,6 +1408,8 @@ export function evaluatePositionWithBestMove(
     score: whiteScore,
     bestMove: uciOf(bestMove),
     bestMoveSan: bestMove.san,
+    secondBestMove: secondBestMove ? uciOf(secondBestMove) : undefined,
+    secondBestMoveSan: secondBestMove?.san,
     mate: scoreToMate(whiteScore),
     depth: effectiveDepth,
     secondBestScore: secondWhiteScore,

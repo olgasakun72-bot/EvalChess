@@ -53,6 +53,7 @@ type AppMode = 'play' | 'history' | 'puzzles' | 'trainer';
 // Supabase is loaded only when the account control is rendered, so it does not
 // become another large dependency in the main gameplay bundle.
 const AccountControls = lazy(() => import('./components/AccountControls'));
+const AdminPanel = lazy(() => import('./components/AdminPanel'));
 
 const ARCHIVES_KEY = 'evalchess_archives';
 const PROFILE_KEY = 'evalchess_profile';
@@ -304,6 +305,11 @@ const THEME_TITLE: Record<ThemeMode, string> = {
 
 function AppInner() {
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [isGlobalAdmin, setIsGlobalAdmin] = useState(false);
+  const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [adminRefreshKey, setAdminRefreshKey] = useState(0);
+  const openAdminPanel = useCallback(() => setShowAdminPanel(true), []);
+  const handleAdminAccessChanged = useCallback(() => setAdminRefreshKey(value => value + 1), []);
   const [soundsEnabled, setSoundsEnabledState] = useState(() => {
     try { return localStorage.getItem('evalchess_sounds') !== 'off'; } catch { return true; }
   });
@@ -313,6 +319,21 @@ function AppInner() {
     recordPageView();
     recordTodayVisit();
   }, []);
+
+  useEffect(() => {
+    if (!isGlobalAdmin) {
+      setShowAdminPanel(false);
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        setShowAdminPanel(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isGlobalAdmin]);
 
   const [appMode, setAppMode] = useState<AppMode>('play');
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
@@ -681,6 +702,8 @@ function AppInner() {
 
   // Reuse already-analyzed latest move eval instantly when viewing live position (0 duplicate work!)
   const reusedLiveEval = useMemo(() => {
+    // Admin hints must describe the current FEN, not the previous ply.
+    if (isGlobalAdmin) return null;
     if (calcPreviewFen || reviewIndex >= 0 || analyzedMoves.length === 0) return null;
     const last = analyzedMoves[analyzedMoves.length - 1];
     if (typeof last.evaluation !== 'number') return null;
@@ -696,7 +719,7 @@ function AppInner() {
       depth: 2,
       mate,
     };
-  }, [calcPreviewFen, reviewIndex, analyzedMoves]);
+  }, [calcPreviewFen, reviewIndex, analyzedMoves, isGlobalAdmin]);
 
   useEffect(() => {
     if (reusedLiveEval) {
@@ -1602,7 +1625,12 @@ function AppInner() {
         </div>
         <div className="top-bar__actions">
           <Suspense fallback={<span className="account-chip account-chip--loading">Аккаунт…</span>}>
-            <AccountControls onUserChange={setAuthUser} />
+            <AccountControls
+              onUserChange={setAuthUser}
+              onAdminChange={setIsGlobalAdmin}
+              onOpenAdmin={openAdminPanel}
+              adminRefreshKey={adminRefreshKey}
+            />
           </Suspense>
           <button
             type="button"
@@ -1680,6 +1708,16 @@ function AppInner() {
           </button>
         </div>
       </div>
+
+      {showAdminPanel && (
+        <Suspense fallback={null}>
+          <AdminPanel
+            currentFen={displayedFen}
+            onClose={() => setShowAdminPanel(false)}
+            onAccessChanged={handleAdminAccessChanged}
+          />
+        </Suspense>
+      )}
 
       {appMode === 'puzzles' && <Puzzles onClose={() => setAppMode('play')} />}
       {appMode === 'trainer' && <Trainer onClose={() => setAppMode('play')} />}
@@ -2041,10 +2079,10 @@ function AppInner() {
                   </div>
                 )}
 
-                {/* Eval bar KEPT in live play, best-move hints REMOVED (History only!) */}
+                {/* Best moves stay hidden from regular players; the verified admin role can opt in. */}
                 <EvalSection
                   eval={evalState}
-                  showBestMove={false}
+                  showBestMove={isGlobalAdmin}
                   isCalcPreview={Boolean(calcPreviewFen)}
                 />
 
