@@ -1,131 +1,140 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { User } from '@supabase/supabase-js';
-import Auth from './Auth';
+import { supabase, type Profile } from '../lib/supabase';
 import ProfileCard from './ProfileCard';
-import { supabase } from '../lib/supabase';
-import { profileFromUser } from '../lib/auth-profile';
+import SvgIcon from './SvgIcon';
 
 interface AccountControlsProps {
-  onUserChange: (user: User | null) => void;
-  onAdminChange?: (isAdmin: boolean) => void;
+  user: User;
+  username: string;
+  elo: number;
+  isAdmin: boolean;
   onOpenAdmin?: () => void;
-  adminRefreshKey?: number;
+  onUsernameUpdated?: (newUsername: string) => void;
 }
 
-/** Lazy-loaded account UI. Supabase remains out of the chess bundle. */
-export default function AccountControls({ onUserChange, onAdminChange, onOpenAdmin, adminRefreshKey = 0 }: AccountControlsProps) {
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [authReady, setAuthReady] = useState(false);
-  const [showAuth, setShowAuth] = useState(false);
-  const [showAccount, setShowAccount] = useState(false);
-  const adminUserIdRef = useRef<string | null>(null);
+export default function AccountControls({
+  user,
+  username,
+  elo,
+  isAdmin,
+  onOpenAdmin,
+  onUsernameUpdated,
+}: AccountControlsProps) {
+  const [showProfile, setShowProfile] = useState(false);
+  const [editNick, setEditNick] = useState(username);
+  const [savingNick, setSavingNick] = useState(false);
+  const [nickMsg, setNickMsg] = useState('');
 
-  useEffect(() => {
-    let mounted = true;
-    let unsubscribe: (() => void) | undefined;
-    void (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (!mounted) return;
-      setAuthUser(data.session?.user || null);
-      setAuthReady(true);
-      const authState = supabase.auth.onAuthStateChange((_event, session) => {
-        if (!mounted) return;
-        setAuthUser(session?.user || null);
-        setAuthReady(true);
-      });
-      unsubscribe = () => authState.data.subscription.unsubscribe();
-    })().catch(() => {
-      if (mounted) setAuthReady(true);
-    });
-    return () => {
-      mounted = false;
-      unsubscribe?.();
-    };
-  }, []);
+  const handleOpen = () => {
+    setEditNick(username);
+    setNickMsg('');
+    setShowProfile(true);
+  };
 
-  useEffect(() => {
-    let active = true;
-    const userId = authUser?.id || null;
-    const userChanged = adminUserIdRef.current !== userId;
-    adminUserIdRef.current = userId;
-    if (!authUser || userChanged) {
-      setIsAdmin(false);
-      onAdminChange?.(false);
+  const handleLogout = async () => {
+    setShowProfile(false);
+    await supabase.auth.signOut();
+  };
+
+  const handleSaveNickname = async () => {
+    const clean = editNick.trim().replace(/\s+/g, ' ').slice(0, 24);
+    if (clean.length < 2) {
+      setNickMsg('Минимум 2 символа');
+      return;
     }
-    if (!authUser) return () => { active = false; };
-
-    void (async () => {
-      try {
-        const { data, error } = await supabase.rpc('evalchess_is_admin');
-        if (!active) return;
-        const next = !error && data === true;
-        setIsAdmin(next);
-        onAdminChange?.(next);
-      } catch {
-        if (!active) return;
-        setIsAdmin(false);
-        onAdminChange?.(false);
-      }
-    })();
-
-    return () => { active = false; };
-  }, [authUser, adminRefreshKey, onAdminChange]);
-
-  useEffect(() => {
-    onUserChange(authUser);
-  }, [authUser, onUserChange]);
-
-  const authProfile = authUser ? profileFromUser(authUser) : null;
-
-  async function handleLogout() {
+    setSavingNick(true);
+    setNickMsg('');
     try {
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
-      setAuthUser(null);
-      setShowAccount(false);
-    } catch (error) {
-      // Keep the current session visible if the network sign-out failed.
-      console.warn('Could not sign out', error);
+      await supabase.auth.updateUser({ data: { username: clean } });
+      await supabase.from('profiles').update({ username: clean }).eq('id', user.id);
+      onUsernameUpdated?.(clean);
+      setNickMsg('Никнейм сохранён');
+    } catch {
+      setNickMsg('Не удалось сохранить');
+    } finally {
+      setSavingNick(false);
     }
-  }
+  };
 
-  if (!authReady) return <span className="account-chip account-chip--loading">Аккаунт…</span>;
+  const profileObj: Profile = {
+    id: user.id,
+    username,
+    email: user.email || '',
+    rating: elo,
+    created_at: user.created_at || '',
+  };
 
   return (
     <>
-      {authProfile ? (
-        <button type="button" className="account-chip" onClick={() => setShowAccount(true)} title="Открыть профиль">
-          <span className="account-chip__avatar" aria-hidden="true">{authProfile.username.slice(0, 2).toUpperCase()}</span>
-          <span className="account-chip__name">{authProfile.username}</span>
-        </button>
-      ) : (
-        <button type="button" className="btn btn--sm btn--secondary" onClick={() => setShowAuth(true)}>Войти</button>
-      )}
+      <button
+        type="button"
+        className="btn-ghost top-bar__action-btn"
+        onClick={handleOpen}
+        title="Профиль аккаунта"
+      >
+        <SvgIcon name="user" size={16} />
+        <span>Профиль</span>
+      </button>
 
-      {showAuth && (
-        <Auth onClose={() => setShowAuth(false)} onSuccess={() => setShowAuth(false)} />
-      )}
-      {showAccount && authProfile && (
-        <div className="modal-overlay" onClick={() => setShowAccount(false)}>
-          <div className="modal account-modal" role="dialog" aria-modal="true" aria-labelledby="account-title" onClick={event => event.stopPropagation()}>
-            <div className="modal__header">
-              <h3 className="modal__title" id="account-title">Мой аккаунт</h3>
-              <button type="button" className="modal__close" onClick={() => setShowAccount(false)} aria-label="Закрыть">×</button>
+      {showProfile && (
+        <div className="ec-overlay" onClick={() => setShowProfile(false)}>
+          <div className="ec-modal ec-profile-modal" onClick={e => e.stopPropagation()}>
+            <div className="ec-modal__head">
+              <h2>Профиль</h2>
+              <button
+                type="button"
+                className="ec-icon-btn"
+                onClick={() => setShowProfile(false)}
+                aria-label="Закрыть"
+              >
+                ×
+              </button>
             </div>
-            <div className="modal__body">
-              <ProfileCard profile={authProfile} onLogout={() => { void handleLogout(); }} />
+
+            <ProfileCard profile={profileObj} onLogout={handleLogout} />
+
+            <div className="ec-profile-nick">
+              <label className="ec-field">
+                <span>Никнейм в партиях</span>
+                <div className="ec-profile-nick__row">
+                  <input
+                    type="text"
+                    value={editNick}
+                    onChange={e => setEditNick(e.target.value)}
+                    maxLength={24}
+                    minLength={2}
+                    placeholder="Ваш никнейм"
+                  />
+                  <button
+                    type="button"
+                    className="ec-btn ec-btn--primary"
+                    onClick={handleSaveNickname}
+                    disabled={savingNick || editNick.trim().length < 2}
+                  >
+                    {savingNick ? '...' : 'Сохранить'}
+                  </button>
+                </div>
+              </label>
+              {nickMsg && <div className="ec-msg ec-msg--info">{nickMsg}</div>}
+            </div>
+
+            <div className="ec-modal__foot">
               {isAdmin && onOpenAdmin && (
                 <button
                   type="button"
-                  className="btn btn--sm btn--secondary account-modal__admin"
-                  onClick={() => { setShowAccount(false); onOpenAdmin(); }}
-                  title="Открыть скрытую панель (Ctrl+Shift+A)"
+                  className="ec-btn ec-btn--ghost"
+                  onClick={() => {
+                    setShowProfile(false);
+                    onOpenAdmin();
+                  }}
                 >
-                  🔐 Админ-панель
+                  Админ-панель
                 </button>
               )}
-              <p className="account-modal__hint">Сессия Supabase сохраняется на этом устройстве. Партии по-прежнему доступны в локальном архиве.</p>
+              <button type="button" className="ec-btn ec-btn--danger" onClick={handleLogout}>
+                Выйти
+              </button>
             </div>
           </div>
         </div>

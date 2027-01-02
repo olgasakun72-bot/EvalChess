@@ -4,7 +4,7 @@ import PieceSvg from './PieceSvg';
 import SvgIcon from './SvgIcon';
 
 interface TeamBarProps {
-  /** 1 slot in 1v1, 2 slots in 2v2 (merged into ONE unified bar!) */
+  /** 1 slot in 1v1, 2 slots in 2v2 (merged into ONE unified bar) */
   slots: (Player | null)[];
   /** Which side this bar represents ('w' or 'b') */
   side: PieceColor;
@@ -12,10 +12,10 @@ interface TeamBarProps {
   activePlayerId: string | null;
   /** Whether the game is actively playing */
   isPlaying: boolean;
-  /** Unified side clock in seconds */
+  /** Unified synchronized side clock in seconds */
   timer: number;
   position: 'top' | 'bottom';
-  /** ID of the current user (adds subtle ring accent on their avatar) */
+  /** ID of the current user */
   myPlayerId?: string | null;
   /** True while a bot on this side is thinking */
   isThinking?: boolean;
@@ -51,12 +51,10 @@ function resolveElo(player: Player | null): number | null {
 
 export default function PlayerCard({
   slots,
-  side,
   activePlayerId,
   isPlaying,
   timer,
   position,
-  myPlayerId,
   isThinking = false,
   capturedPieces,
   capturedColor,
@@ -67,7 +65,12 @@ export default function PlayerCard({
     isPlaying && activePlayerId && slots.some(s => s && s.id === activePlayerId),
   );
 
-  // Combined team ELO formatted right in the top-right corner: "1800/2000" (2v2) or "1800" (1v1)
+  // Team nicknames formatted as "ник1/ник2" (2v2) or "ник" (1v1)
+  const teamNamesText = is2v2
+    ? slots.map(s => (s ? s.name : 'Ожидание')).join('/')
+    : (slots[0]?.name || 'Ожидание соперника');
+
+  // Team ELO formatted cleanly to the left of the timer: "1800/2000" (2v2) or "1800" (1v1)
   const teamEloText = is2v2
     ? slots.map(s => {
         const val = resolveElo(s);
@@ -81,19 +84,13 @@ export default function PlayerCard({
   return (
     <div
       className={[
-        'card',
         'team-bar',
         `team-bar--${position}`,
         is2v2 ? 'team-bar--2v2' : 'team-bar--1v1',
         sideHasTurn ? 'team-bar--active' : '',
       ].filter(Boolean).join(' ')}
     >
-      {/* Top-right corner combined ELO (e.g. 1800/2000) */}
-      <div className="team-bar__elo-corner" title="Рейтинг ELO">
-        {teamEloText}
-      </div>
-
-      {/* Left: closely touching / overlapping team avatars; active mover scales UP and rises in z-index! */}
+      {/* Left: closely touching / overlapping team avatars; active mover enlarges with higher z-index (no outline, no online dot) */}
       <div className="team-bar__left">
         <div className={`team-bar__avatars ${is2v2 ? 'team-bar__avatars--pair' : ''}`}>
           {slots.map((slot, idx) => {
@@ -112,7 +109,6 @@ export default function PlayerCard({
             }
 
             const isMover = Boolean(isPlaying && activePlayerId === slot.id);
-            const isMe = Boolean(myPlayerId && slot.id === myPlayerId);
             const isOffline = !slot.connected && !slot.isBot;
 
             return (
@@ -121,7 +117,6 @@ export default function PlayerCard({
                 className={[
                   'team-bar__avatar',
                   isMover ? 'team-bar__avatar--active' : (is2v2 && sideHasTurn ? 'team-bar__avatar--resting' : ''),
-                  isMe ? 'team-bar__avatar--me' : '',
                   isOffline ? 'team-bar__avatar--offline' : '',
                 ].filter(Boolean).join(' ')}
                 style={{
@@ -132,18 +127,16 @@ export default function PlayerCard({
                 aria-label={slot.name}
               >
                 {slot.isBot ? <SvgIcon name="bot" size={isMover ? 24 : 20} /> : initials(slot.name)}
-                {isMover && <span className="team-bar__turn-dot" aria-hidden="true" />}
               </div>
             );
           })}
         </div>
 
-        {/* Middle: Side color pill + Captured pieces row (NO nicknames during active play!) */}
+        {/* Middle: Player nicknames (ник1/ник2) + Captured pieces row */}
         <div className="team-bar__center">
           <div className="team-bar__status-row">
-            <span className={`team-bar__side-dot team-bar__side-dot--${side}`} aria-hidden="true" />
-            <span className="team-bar__side-label">
-              {side === 'w' ? 'Белые' : 'Чёрные'}
+            <span className="team-bar__names" title={teamNamesText}>
+              {teamNamesText}
             </span>
             {isThinking && (
               <span className="team-bar__thinking-dots" aria-label="Обдумывает ход">
@@ -180,8 +173,11 @@ export default function PlayerCard({
         </div>
       </div>
 
-      {/* Right: Unified side timer aligned cleanly under the top-right ELO badge */}
+      {/* Right: ELO placed to the LEFT of the vertically centered synchronized timer */}
       <div className="team-bar__right">
+        <div className="team-bar__elo-inline" title="Рейтинг ELO">
+          {teamEloText}
+        </div>
         <div className={`team-bar__timer ${sideHasTurn ? 'team-bar__timer--active' : ''}`}>
           {formatTimer(timer)}
         </div>

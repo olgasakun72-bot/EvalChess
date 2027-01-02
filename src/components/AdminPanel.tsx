@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Chess, type Square } from 'chess.js';
-import { evaluatePositionAsync, type EvalResult } from '../lib/stockfish';
+import { type EvalResult } from '../lib/stockfish';
+import { analyzeAdminStockfish4000 } from '../lib/stockfishWasm';
 import { formatEval } from '../lib/evaluation';
 import { OPENING_PATTERNS } from '../lib/openings';
 import {
@@ -87,7 +88,7 @@ export default function AdminPanel({
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [tab, setTab] = useState<AdminTab>('analysis');
   const [fen, setFen] = useState(currentFen);
-  const [depth, setDepth] = useState(2);
+  const [depth, setDepth] = useState(18);
   const [result, setResult] = useState<EvalResult | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisError, setAnalysisError] = useState('');
@@ -129,7 +130,8 @@ export default function AdminPanel({
     }
 
     setAnalysisLoading(true);
-    evaluatePositionAsync(fen, depth)
+    const movetimeMs = depth >= 20 ? 2500 : depth >= 18 ? 1600 : 800;
+    analyzeAdminStockfish4000(fen, { depth, movetimeMs, multiPv: 2 })
       .then(value => {
         if (!active) return;
         setResult(value);
@@ -137,6 +139,7 @@ export default function AdminPanel({
       })
       .catch(error => {
         if (!active) return;
+        if (error instanceof Error && error.message === 'superseded') return;
         setAnalysisError(adminErrorMessage(error));
         setAnalysisLoading(false);
       });
@@ -280,7 +283,7 @@ export default function AdminPanel({
                 <section className="admin-section">
                   <div className="admin-section__heading">
                     <h4>Лучшие ходы</h4>
-                    <span>Локальный движок · только для admin</span>
+                    <span>Stockfish 19 NNUE (~4000 ELO) · только admin</span>
                   </div>
                   <div className="admin-live-note">
                     <div>
@@ -351,9 +354,9 @@ export default function AdminPanel({
                   <div className="admin-inline-controls">
                     <label htmlFor="admin-depth">Глубина анализа</label>
                     <select id="admin-depth" value={depth} onChange={event => setDepth(Number(event.target.value))}>
-                      <option value={2}>2 · быстро</option>
-                      <option value={4}>4 · глубже</option>
-                      <option value={6}>6 · максимально</option>
+                      <option value={14}>14 · быстро (~3500 ELO)</option>
+                      <option value={18}>18 · сильнее (~3800 ELO)</option>
+                      <option value={20}>20 · максимум (~4000 ELO)</option>
                     </select>
                     <button type="button" className="btn btn--sm btn--secondary" onClick={() => setFen(currentFen)}>Текущая позиция</button>
                   </div>

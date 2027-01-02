@@ -315,7 +315,10 @@ function roomStatus(room) {
   return hasWhite && hasBlack ? 'playing' : 'waiting';
 }
 
+const INACTIVITY_ABORT_MS = 60_000;
+
 function serializeRoom(room, recipientId = null) {
+  const status = roomStatus(room);
   return {
     roomId: room.id,
     code: room.code,
@@ -328,12 +331,15 @@ function serializeRoom(room, recipientId = null) {
     activePlayerId: getActivePlayer(room)?.id ?? null,
     myPlayerId: recipientId,
     timers: room.timers,
-    status: roomStatus(room),
+    status,
     result: room.result,
     reason: room.reason ?? null,
     botOwnerId: room.botOwnerId,
     botDifficulty: room.botDifficulty ?? null,
     chaos: room.chaos ?? null,
+    turnStartedAt: status === 'playing' ? (room.turnStartedAt || room.createdAt) : null,
+    inactivityAbortMs: INACTIVITY_ABORT_MS,
+    serverNow: Date.now(),
     createdAt: room.createdAt,
   };
 }
@@ -367,6 +373,7 @@ function detachPlayer(ws) {
 
   player.ws = null;
   player.connected = false;
+  player.disconnectedAt = Date.now();
   if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
   if (player.isBot) return;
 
@@ -445,12 +452,29 @@ function applyChaosAction(room, player, action) {
   return true;
 }
 
-// Server-authoritative clock (only ticks while a game is in progress)
+// Server-authoritative clock + 60s inactivity auto-abort
 setInterval(() => {
+  const now = Date.now();
   for (const room of rooms.values()) {
-    if (roomStatus(room) !== 'playing' || room.moves.length === 0 || room.result) continue;
+    if (roomStatus(room) !== 'playing' || room.result) continue;
+    if (!room.turnStartedAt) room.turnStartedAt = now;
+
     const active = getActivePlayer(room);
     if (!active) continue;
+
+    // 60s inactivity auto-abort (no move or disconnected for 1 min)
+    const longDisconnected = room.players.some(
+      p => !p.connected && !p.isBot && p.disconnectedAt && (now - p.disconnectedAt) >= INACTIVITY_ABORT_MS,
+    );
+    if (longDisconnected || (!active.isBot && (now - room.turnStartedAt) >= INACTIVITY_ABORT_MS)) {
+      room.result = 'aborted';
+      room.reason = 'inactivity';
+      broadcast(room, { type: 'game_over', result: 'aborted', reason: 'inactivity' });
+      broadcastState(room, 'room_state');
+      continue;
+    }
+
+    if (room.moves.length === 0) continue;
     const idx = teamOfSide(active.side);
     if (room.timers[idx] > 0) {
       room.timers[idx] = Math.max(0, room.timers[idx] - 1);
@@ -492,9 +516,23 @@ wss.on('connection', (ws, req) => {
 
     if (msg.type === 'ping') return send(ws, { type: 'pong' });
     if (msg.type === 'sync_room') {
-      const session = ws.session;
-      const room = session && rooms.get(session.roomId);
-      if (room && session.playerId) {
+      let session = ws.session;
+      let room = session && rooms.get(session.roomId);
+      if (!room && msg.roomCode && msg.playerId) {
+        const code = normalizeCode(msg.roomCode);
+        const found = Array.from(rooms.values()).find(r => normalizeCode(r.code) === code);
+        const existing = found?.players.find(p => p.id === msg.playerId && !p.isBot);
+        if (found && existing) {
+          if (existing.disconnectTimer) clearTimeout(existing.disconnectTimer);
+          existing.ws = ws;
+          existing.connected = true;
+          existing.disconnectedAt = null;
+          room = found;
+          session = { roomId: found.id, playerId: existing.id };
+          ws.session = session;
+        }
+      }
+      if (room && session?.playerId) {
         send(ws, { type: 'room_state', ...serializeRoom(room, session.playerId) });
       }
       return;
@@ -615,6 +653,7 @@ wss.on('connection', (ws, req) => {
             if (existing.disconnectTimer) clearTimeout(existing.disconnectTimer);
             existing.ws = ws;
             existing.connected = true;
+            existing.disconnectedAt = null;
             existing.name = account.name;
             existing.color = account.color;
             existing.elo = account.elo ?? existing.elo ?? 1200;
@@ -639,6 +678,9 @@ wss.on('connection', (ws, req) => {
           assignFreeSlot(room, me);
           me.ws = ws;
           room.players.push(me);
+          if (roomStatus(room) === 'playing' && !room.turnStartedAt) {
+            room.turnStartedAt = Date.now();
+          }
           ws.session = { roomId: room.id, playerId: me.id };
 
           broadcastState(room, 'player_joined');
@@ -666,6 +708,9 @@ wss.on('connection', (ws, req) => {
           room.players.push(bot);
           room.botOwnerId = me.id;
           room.botDifficulty = diff;
+          if (roomStatus(room) === 'playing' && !room.turnStartedAt) {
+            room.turnStartedAt = Date.now();
+          }
           broadcastState(room, 'player_joined');
           break;
         }
@@ -678,23 +723,47 @@ wss.on('connection', (ws, req) => {
           if (!applyChaosAction(room, me, String(msg.action || ''))) {
             return send(ws, { type: 'error', message: 'Сначала подтвердите условия Chaos Mode' });
           }
+          if (roomStatus(room) === 'playing' && !room.turnStartedAt) {
+            room.turnStartedAt = Date.now();
+          }
           broadcastState(room, 'room_state');
           break;
         }
 
         case 'make_move': {
-          const session = ws.session;
-          const room = session && rooms.get(session.roomId);
-          if (!room || room.result || roomStatus(room) !== 'playing') break;
-          const active = getActivePlayer(room);
-          if (!active) break;
+          let session = ws.session;
+          let room = session && rooms.get(session.roomId);
+          if ((!room || !session?.playerId) && msg.roomCode && msg.playerId) {
+            const code = normalizeCode(msg.roomCode);
+            const found = Array.from(rooms.values()).find(r => normalizeCode(r.code) === code);
+            const seat = found?.players.find(p => p.id === msg.playerId && !p.isBot);
+            if (found && seat) {
+              if (seat.disconnectTimer) clearTimeout(seat.disconnectTimer);
+              seat.ws = ws;
+              seat.connected = true;
+              seat.disconnectedAt = null;
+              room = found;
+              session = { roomId: found.id, playerId: seat.id };
+              ws.session = session;
+            }
+          }
+          if (!room || !session?.playerId) {
+            return send(ws, { type: 'error', message: 'Соединение с комнатой восстановлено — повторите ход' });
+          }
           const me = room.players.find(p => p.id === session.playerId);
           if (!me) break;
+          if (room.result || roomStatus(room) !== 'playing') {
+            send(ws, { type: 'room_state', ...serializeRoom(room, me.id) });
+            break;
+          }
+          const active = getActivePlayer(room);
+          if (!active) break;
 
           // Only the player whose turn it is can move; for a bot slot,
           // only the human who started the bot sends moves on its behalf.
           const isBotController = active.isBot && room.botOwnerId === me.id && msg.byBot === true;
           if (active.id !== me.id && !isBotController) {
+            send(ws, { type: 'room_state', ...serializeRoom(room, me.id) });
             return send(ws, { type: 'error', message: 'Сейчас не ваш ход' });
           }
 
@@ -709,8 +778,12 @@ wss.on('connection', (ws, req) => {
             move = null;
           }
           if (!move) {
+            send(ws, { type: 'room_state', ...serializeRoom(room, me.id) });
             return send(ws, { type: 'error', message: 'Нелегальный ход' });
           }
+
+          const now = Date.now();
+          room.turnStartedAt = now;
 
           const record = {
             san: move.san,
@@ -751,6 +824,8 @@ wss.on('connection', (ws, req) => {
             moves: room.moves,
             activePlayerId: getActivePlayer(room)?.id ?? null,
             timers: room.timers,
+            turnStartedAt: room.turnStartedAt,
+            serverNow: now,
             result,
             reason,
           });
@@ -957,6 +1032,7 @@ wss.on('connection', (ws, req) => {
           room.result = null;
           room.reason = null;
           room.drawOfferFrom = null;
+          room.turnStartedAt = roomStatus(room) === 'playing' ? Date.now() : null;
           // Swap sides for a fair rematch!
           for (const p of room.players) {
             if (p.side === 'w') p.side = 'b';
