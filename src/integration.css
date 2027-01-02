@@ -160,6 +160,12 @@ button.moves-panel__move:hover:not(:disabled) { background: #F3F4F6; transform: 
 .admin-section__heading h4 { margin: 0; }
 .admin-section__heading span { color: var(--text-muted); font-size: 11px; }
 .admin-section__heading--spaced { margin-top: 20px; }
+.admin-live-note { margin-bottom: 16px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--accent-light); }
+.admin-live-note > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.admin-live-note > div span { color: var(--accent); font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.admin-live-note label { display: flex !important; align-items: center; gap: 8px; margin: 0 !important; color: var(--text) !important; cursor: pointer; }
+.admin-live-note input[type='checkbox'] { width: auto; margin: 0; accent-color: var(--accent); }
+.admin-live-note p { margin: 8px 0 0; color: var(--text-muted); font-size: 12px; }
 .admin-fen-input { font-family: 'JetBrains Mono', monospace !important; font-size: 12px !important; }
 .admin-inline-controls { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
 .admin-inline-controls label { margin: 0 !important; }

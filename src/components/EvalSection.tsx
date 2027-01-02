@@ -6,11 +6,13 @@ interface EvalBarProps {
   eval: EvalState | null;
   /** Enabled for History/Replay and for a verified global administrator. */
   showBestMove?: boolean;
+  /** Marks the automatic admin live hint in the eval bar. */
+  autoHint?: boolean;
   /** Indicates live Ctrl-calculation preview evaluation */
   isCalcPreview?: boolean;
 }
 
-export default function EvalSection({ eval: evalState, showBestMove = false, isCalcPreview = false }: EvalBarProps) {
+export default function EvalSection({ eval: evalState, showBestMove = false, autoHint = false, isCalcPreview = false }: EvalBarProps) {
   if (!evalState) {
     return (
       <div className="eval-section">
@@ -85,7 +87,7 @@ export default function EvalSection({ eval: evalState, showBestMove = false, isC
 
       {showBestMove && (
         <div className="eval-section__best">
-          <span>Лучший ход:</span>
+          <span>Лучший ход{autoHint ? ' · авто' : ''}:</span>
           <span className="eval-section__best-move">
             {evalState.bestMoveSan
               ? `${evalState.bestMoveSan} (${evalState.bestMove})`

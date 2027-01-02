@@ -17,9 +17,11 @@ interface AdminPanelProps {
   currentFen: string;
   onClose: () => void;
   onAccessChanged: () => void;
+  autoHintsEnabled: boolean;
+  onAutoHintsChange: (enabled: boolean) => void;
 }
 
-type AdminTab = 'analysis' | 'openings' | 'access';
+type AdminTab = 'trolling' | 'openings' | 'access';
 
 const START_FEN = new Chess().fen();
 
@@ -65,9 +67,9 @@ function fenAfterLine(moves: string[]): string {
   return fen;
 }
 
-export default function AdminPanel({ currentFen, onClose, onAccessChanged }: AdminPanelProps) {
+export default function AdminPanel({ currentFen, onClose, onAccessChanged, autoHintsEnabled, onAutoHintsChange }: AdminPanelProps) {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
-  const [tab, setTab] = useState<AdminTab>('analysis');
+  const [tab, setTab] = useState<AdminTab>('trolling');
   const [fen, setFen] = useState(currentFen);
   const [depth, setDepth] = useState(2);
   const [result, setResult] = useState<EvalResult | null>(null);
@@ -220,7 +222,7 @@ export default function AdminPanel({ currentFen, onClose, onAccessChanged }: Adm
 
   function openPosition(nextFen: string) {
     setFen(nextFen);
-    setTab('analysis');
+    setTab('trolling');
   }
 
   return (
@@ -252,17 +254,32 @@ export default function AdminPanel({ currentFen, onClose, onAccessChanged }: Adm
         ) : (
           <>
             <div className="admin-panel__tabs" role="tablist" aria-label="Разделы админ-панели">
-              <button type="button" role="tab" aria-selected={tab === 'analysis'} className={tab === 'analysis' ? 'is-active' : ''} onClick={() => setTab('analysis')}>Анализ</button>
+              <button type="button" role="tab" aria-selected={tab === 'trolling'} className={tab === 'trolling' ? 'is-active' : ''} onClick={() => setTab('trolling')}>ТРОЛЛИНГ</button>
               <button type="button" role="tab" aria-selected={tab === 'openings'} className={tab === 'openings' ? 'is-active' : ''} onClick={() => setTab('openings')}>Дебюты</button>
               <button type="button" role="tab" aria-selected={tab === 'access'} className={tab === 'access' ? 'is-active' : ''} onClick={() => setTab('access')}>Доступ</button>
             </div>
 
             <div className="modal__body admin-panel__body">
-              {tab === 'analysis' && (
+              {tab === 'trolling' && (
                 <section className="admin-section">
                   <div className="admin-section__heading">
                     <h4>Лучшие ходы</h4>
                     <span>Локальный движок · только для admin</span>
+                  </div>
+                  <div className="admin-live-note">
+                    <div>
+                      <strong>Авто-подсказки в реальном времени</strong>
+                      <span>{autoHintsEnabled ? 'включены' : 'выключены'}</span>
+                    </div>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={autoHintsEnabled}
+                        onChange={event => onAutoHintsChange(event.target.checked)}
+                      />
+                      Показывать лучший ход автоматически
+                    </label>
+                    <p>Обновляется после каждого хода без отдельной кнопки анализа.</p>
                   </div>
                   <label htmlFor="admin-fen">FEN позиции</label>
                   <input

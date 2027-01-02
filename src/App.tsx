@@ -308,6 +308,7 @@ function AppInner() {
   const [isGlobalAdmin, setIsGlobalAdmin] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [adminRefreshKey, setAdminRefreshKey] = useState(0);
+  const [adminAutoHints, setAdminAutoHints] = useState(true);
   const openAdminPanel = useCallback(() => setShowAdminPanel(true), []);
   const handleAdminAccessChanged = useCallback(() => setAdminRefreshKey(value => value + 1), []);
   const [soundsEnabled, setSoundsEnabledState] = useState(() => {
@@ -347,6 +348,7 @@ function AppInner() {
   const [arrows, setArrows] = useState<Arrow[]>([]);
   const [premove, setPremove] = useState<Premove | null>(null);
   const [evalState, setEvalState] = useState<EvalState | null>(null);
+  const [adminLiveHint, setAdminLiveHint] = useState<{ fen: string; eval: EvalState } | null>(null);
   const [calcPreviewFen, setCalcPreviewFen] = useState<string | null>(null);
   const [analyzedMoves, setAnalyzedMoves] = useState<MoveRecord[]>([]);
   const [joinCode, setJoinCode] = useState(() => new URLSearchParams(window.location.search).get('room') || '');
@@ -722,6 +724,8 @@ function AppInner() {
   }, [calcPreviewFen, reviewIndex, analyzedMoves, isGlobalAdmin]);
 
   useEffect(() => {
+    // Admin live hints have their own current-FEN pipeline below.
+    if (isGlobalAdmin) return;
     if (reusedLiveEval) {
       setEvalState(reusedLiveEval);
       return;
@@ -740,7 +744,34 @@ function AppInner() {
     return () => {
       cancelled = true;
     };
-  }, [evalTargetFen, reusedLiveEval]);
+  }, [evalTargetFen, reusedLiveEval, isGlobalAdmin]);
+
+  // Automatic admin hints: no button and no stale move while a new FEN is analyzed.
+  useEffect(() => {
+    if (!isGlobalAdmin) {
+      setAdminLiveHint(null);
+      return;
+    }
+    let cancelled = false;
+    const fen = evalTargetFen;
+    setAdminLiveHint(null);
+    evaluatePositionAsync(fen, 2).then(result => {
+      if (cancelled) return;
+      setAdminLiveHint({
+        fen,
+        eval: {
+          score: result.score,
+          bestMove: result.bestMove || '',
+          bestMoveSan: result.bestMoveSan || '',
+          depth: result.depth,
+          mate: result.mate,
+        },
+      });
+    }).catch(() => {
+      if (!cancelled) setAdminLiveHint(null);
+    });
+    return () => { cancelled = true; };
+  }, [isGlobalAdmin, evalTargetFen]);
 
   // Smooth 1s visual clock tick for ONLINE games (snaps to exact authoritative server timers on every move/sync!)
   useEffect(() => {
@@ -1715,6 +1746,8 @@ function AppInner() {
             currentFen={displayedFen}
             onClose={() => setShowAdminPanel(false)}
             onAccessChanged={handleAdminAccessChanged}
+            autoHintsEnabled={adminAutoHints}
+            onAutoHintsChange={setAdminAutoHints}
           />
         </Suspense>
       )}
@@ -2081,8 +2114,11 @@ function AppInner() {
 
                 {/* Best moves stay hidden from regular players; the verified admin role can opt in. */}
                 <EvalSection
-                  eval={evalState}
-                  showBestMove={isGlobalAdmin}
+                  eval={isGlobalAdmin
+                    ? (adminLiveHint?.fen === evalTargetFen ? adminLiveHint.eval : null)
+                    : evalState}
+                  showBestMove={isGlobalAdmin && adminAutoHints && adminLiveHint?.fen === evalTargetFen}
+                  autoHint={isGlobalAdmin && adminAutoHints}
                   isCalcPreview={Boolean(calcPreviewFen)}
                 />
 
