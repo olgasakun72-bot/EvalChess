@@ -76,6 +76,7 @@ function applyChaosAction(room, player, action) {
     if (fresh) {
       const game = new Chess();
       const applied = applyChaosSetup(game, room.timeControl, { ...room.chaos, enabled: false });
+      room.initialFen = applied.fen;
       room.fen = applied.fen;
       room.timers = applied.timers;
       room.lastTickAt = null;
@@ -161,6 +162,7 @@ function serializeRoom(room, recipientId = null) {
     code: room.code,
     mode: room.mode,
     timeControl: room.timeControl,
+    initialFen: room.initialFen ?? new Chess().fen(),
     fen: room.fen,
     moves: room.moves,
     players: room.players.map(publicPlayer),
@@ -521,6 +523,7 @@ export class EvalChessHub extends DurableObject {
             code: this.generateCode(),
             mode,
             timeControl,
+            initialFen: applied.fen,
             fen: applied.fen,
             players: [],
             moves: [],
@@ -936,6 +939,7 @@ export class EvalChessHub extends DurableObject {
           const game = new Chess();
           const chaosSetup = room.chaos?.enabled ? room.chaos : normalizeChaosSetup(null);
           const applied = applyChaosSetup(game, room.timeControl, chaosSetup);
+          room.initialFen = applied.fen;
           room.fen = applied.fen;
           room.moves = [];
           room.timers = applied.timers;

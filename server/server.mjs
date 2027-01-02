@@ -321,6 +321,7 @@ function serializeRoom(room, recipientId = null) {
     code: room.code,
     mode: room.mode,
     timeControl: room.timeControl,
+    initialFen: room.initialFen ?? new Chess().fen(),
     fen: room.game.fen(),
     moves: room.moves,
     players: room.players.map(publicPlayer),
@@ -420,6 +421,7 @@ function applyChaosAction(room, player, action) {
     if (fresh) {
       room.game = new Chess();
       const applied = applyChaosSetup(room.game, room.timeControl, { ...room.chaos, enabled: false });
+      room.initialFen = applied.fen;
       room.timers = applied.timers;
     }
     return true;
@@ -535,6 +537,7 @@ wss.on('connection', (ws, req) => {
             code: generateCode(),
             mode,
             timeControl,
+            initialFen: applied.fen,
             game,
             players: [],
             moves: [],
@@ -914,6 +917,7 @@ wss.on('connection', (ws, req) => {
           room.game = new Chess();
           const chaosSetup = room.chaos?.enabled ? room.chaos : normalizeChaosSetup(null);
           const applied = applyChaosSetup(room.game, room.timeControl, chaosSetup);
+          room.initialFen = applied.fen;
           room.moves = [];
           room.timers = applied.timers;
           if (room.chaos) {

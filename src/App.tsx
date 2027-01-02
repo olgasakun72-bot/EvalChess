@@ -260,6 +260,7 @@ function createOfflineRoom(
     code: 'ЛОКАЛЬНО',
     mode,
     timeControl,
+    initialFen: applied.fen,
     fen: applied.fen,
     moves: [],
     players,
@@ -677,7 +678,7 @@ function AppInner() {
   // -------------------------------------------------------------------------
   useEffect(() => {
     const raw = effectiveRoom?.moves || [];
-    const rId = effectiveRoom?.roomId || 'none';
+    const rId = `${effectiveRoom?.roomId || 'none'}:${effectiveRoom?.initialFen || 'standard'}`;
     if (raw.length === 0) {
       setAnalyzedMoves([]);
       return;
@@ -710,7 +711,7 @@ function AppInner() {
     let cancelled = false;
     (async () => {
       const full: MoveRecord[] = [...quick];
-      const replay = new Chess();
+      const replay = new Chess(effectiveRoom?.initialFen || undefined);
 
       for (let i = 0; i < raw.length; i++) {
         if (cancelled) return;
@@ -755,7 +756,7 @@ function AppInner() {
     return () => {
       cancelled = true;
     };
-  }, [effectiveRoom?.roomId, effectiveRoom?.moves]);
+  }, [effectiveRoom?.roomId, effectiveRoom?.moves, effectiveRoom?.initialFen]);
 
   // -------------------------------------------------------------------------
   // Live evaluation (advantage bar ONLY — runs off-thread & reuses analyzed move eval!)
@@ -763,7 +764,7 @@ function AppInner() {
   const displayedFen = useMemo(() => {
     if (!effectiveRoom) return new Chess().fen();
     if (reviewIndex >= 0) {
-      const chess = new Chess();
+      const chess = new Chess(effectiveRoom.initialFen || undefined);
       for (let i = 0; i <= reviewIndex && i < effectiveRoom.moves.length; i++) {
         try {
           chess.move({ from: effectiveRoom.moves[i].from, to: effectiveRoom.moves[i].to, promotion: 'q' });
@@ -772,7 +773,7 @@ function AppInner() {
       return chess.fen();
     }
     return effectiveRoom.fen;
-  }, [effectiveRoom?.fen, effectiveRoom?.moves, reviewIndex]);
+  }, [effectiveRoom?.fen, effectiveRoom?.initialFen, effectiveRoom?.moves, reviewIndex]);
 
   const evalTargetFen = calcPreviewFen || displayedFen;
 
@@ -1018,11 +1019,11 @@ function AppInner() {
     // Ensure every move has full analysis saved into the archive so History Replay opens instantly
     const cache = moveAnalysisCacheRef.current;
     const finalMoves: MoveRecord[] = [];
-    const replay = new Chess();
+    const replay = new Chess(effectiveRoom.initialFen || undefined);
     for (let i = 0; i < effectiveRoom.moves.length; i++) {
       const m = effectiveRoom.moves[i];
       const fenBefore = replay.fen();
-      const cacheKey = `${effectiveRoom.roomId}:${i}:${m.from}${m.to}:${m.san}`;
+      const cacheKey = `${effectiveRoom.roomId}:${effectiveRoom.initialFen || 'standard'}:${i}:${m.from}${m.to}:${m.san}`;
       let mv;
       try { mv = replay.move({ from: m.from, to: m.to, promotion: 'q' }); } catch { mv = null; }
       const cached = cache.get(cacheKey);
@@ -1074,6 +1075,7 @@ function AppInner() {
       players: effectiveRoom.players.map(p => p.name),
       result: outcome,
       pgn: pgnFromMoves(effectiveRoom.moves),
+      initialFen: effectiveRoom.initialFen,
       moves: finalMoves,
       accuracy,
       eloDelta: delta,
@@ -1094,7 +1096,7 @@ function AppInner() {
     } else {
       setShowGameOverModal(true);
     }
-  }, [effectiveRoom?.result, effectiveRoom?.roomId, effectiveRoom?.moves.length]);
+  }, [effectiveRoom?.result, effectiveRoom?.roomId, effectiveRoom?.moves.length, effectiveRoom?.initialFen]);
 
   // -------------------------------------------------------------------------
   // Actions
@@ -1536,14 +1538,14 @@ function AppInner() {
 
   // Opening detection needs SAN/UCI history, not just a FEN snapshot.
   const openingGame = useMemo(() => {
-    const replay = new Chess();
+    const replay = new Chess(effectiveRoom?.initialFen || undefined);
     for (const move of effectiveRoom?.moves || []) {
       try {
         replay.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
       } catch { break; }
     }
     return replay;
-  }, [effectiveRoom?.roomId, effectiveRoom?.moves]);
+  }, [effectiveRoom?.roomId, effectiveRoom?.initialFen, effectiveRoom?.moves]);
 
   const displayedMoveIdx = useMemo(() => {
     if (!effectiveRoom?.moves.length) return -1;
@@ -1579,6 +1581,7 @@ function AppInner() {
       players: effectiveRoom.players.map(p => p.name),
       result: outcome,
       pgn: pgnFromMoves(effectiveRoom.moves),
+      initialFen: effectiveRoom.initialFen,
       moves: analyzedMoves,
       accuracy: {},
       eloDelta: lastEloDelta ?? undefined,

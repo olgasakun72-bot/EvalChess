@@ -257,7 +257,7 @@ export function applyLocalChaosAction(
     if (fresh) {
       const game = new Chess();
       const applied = applyChaosSetup(game, room.timeControl, { ...nextChaos, enabled: false });
-      return withLocalChaosStatus({ ...room, fen: applied.fen, timers: applied.timers }, nextChaos);
+      return withLocalChaosStatus({ ...room, initialFen: applied.fen, fen: applied.fen, timers: applied.timers }, nextChaos);
     }
     return withLocalChaosStatus(room, nextChaos);
   }

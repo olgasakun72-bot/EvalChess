@@ -45,6 +45,8 @@ export interface RoomState {
   code: string;
   mode: GameMode;
   timeControl: string;
+  /** Initial position, including an agreed handicap; optional for legacy rooms. */
+  initialFen?: string;
   fen: string;
   moves: ServerMove[];
   players: Player[];
@@ -133,6 +135,8 @@ export interface ArchivedGame {
   players: string[];
   result: 'win' | 'loss' | 'draw';
   pgn: string;
+  /** Initial FEN for handicap games; legacy archives default to the standard start. */
+  initialFen?: string;
   moves: MoveRecord[];
   accuracy: Record<string, number>;
   eloDelta?: number;
