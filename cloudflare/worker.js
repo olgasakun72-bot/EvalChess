@@ -228,6 +228,7 @@ export class EvalChessHub extends DurableObject {
         updated_at INTEGER NOT NULL
       );
     `);
+    try { this.sql.exec('ALTER TABLE ip_accounts ADD COLUMN elo INTEGER DEFAULT 1200'); } catch { /* column already exists */ }
     this.rooms = new Map();
     for (const row of this.sql.exec('SELECT id, data FROM rooms')) {
       try {
@@ -253,29 +254,36 @@ export class EvalChessHub extends DurableObject {
   }
 
   async getOrCreateAccount(ip) {
-    const rows = [...this.sql.exec('SELECT name, color, created_at FROM ip_accounts WHERE ip = ?', ip)];
+    const rows = [...this.sql.exec('SELECT name, color, elo, created_at FROM ip_accounts WHERE ip = ?', ip)];
     if (rows.length > 0) {
-      return { name: rows[0].name, color: rows[0].color, createdAt: rows[0].created_at };
+      return {
+        name: rows[0].name,
+        color: rows[0].color,
+        elo: typeof rows[0].elo === 'number' && rows[0].elo >= 100 ? rows[0].elo : 1200,
+        createdAt: rows[0].created_at,
+      };
     }
     const hash = await sha256Hex(ip);
     const num = hash.slice(0, 4).toUpperCase();
     const color = AVATAR_PALETTE[parseInt(hash.slice(4, 8), 16) % AVATAR_PALETTE.length];
-    const account = { name: `Игрок ${num}`, color, createdAt: Date.now() };
+    const account = { name: `Игрок ${num}`, color, elo: 1200, createdAt: Date.now() };
     this.sql.exec(
-      'INSERT OR REPLACE INTO ip_accounts (ip, name, color, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO ip_accounts (ip, name, color, elo, created_at) VALUES (?, ?, ?, ?, ?)',
       ip,
       account.name,
       account.color,
+      account.elo,
       account.createdAt,
     );
     return account;
   }
 
-  updateAccountName(ip, name, color) {
+  updateAccount(ip, name, color, elo) {
     this.sql.exec(
-      'UPDATE ip_accounts SET name = ?, color = ? WHERE ip = ?',
+      'UPDATE ip_accounts SET name = ?, color = ?, elo = ? WHERE ip = ?',
       name,
       color,
+      elo,
       ip,
     );
   }
@@ -488,23 +496,40 @@ export class EvalChessHub extends DurableObject {
     const account = await this.getOrCreateAccount(ip);
 
     try {
+      const clampElo = (v) => (
+        typeof v === 'number' && Number.isFinite(v)
+          ? Math.max(100, Math.min(3500, Math.round(v)))
+          : null
+      );
+
       switch (msg.type) {
         case 'update_profile': {
-          const name = String(msg.name || '').trim().replace(/\s+/g, ' ').slice(0, 24);
-          if (name.length < 2) {
-            return this.send(ws, { type: 'error', message: 'Имя должно содержать минимум 2 символа' });
+          let changed = false;
+          if (typeof msg.name === 'string') {
+            const name = msg.name.trim().replace(/\s+/g, ' ').slice(0, 24);
+            if (name.length < 2) {
+              return this.send(ws, { type: 'error', message: 'Имя должно содержать минимум 2 символа' });
+            }
+            account.name = name;
+            changed = true;
           }
-          account.name = name;
-          this.updateAccountName(ip, name, account.color);
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) {
+            account.elo = nextElo;
+            changed = true;
+          }
+          if (!changed) break;
+          this.updateAccount(ip, account.name, account.color, account.elo ?? 1200);
           this.send(ws, { type: 'profile', name: account.name, color: account.color, elo: account.elo ?? 1200 });
           if (att.roomId && att.playerId) {
             const room = this.rooms.get(att.roomId);
             const me = room?.players.find(p => p.id === att.playerId);
             if (me && !me.isBot) {
-              me.name = name;
+              me.name = account.name;
               me.color = account.color;
+              me.elo = account.elo ?? 1200;
               this.saveRoom(room);
-              this.broadcastState(room, 'player_joined');
+              this.broadcastState(room, 'room_state');
             }
           }
           break;
@@ -512,6 +537,11 @@ export class EvalChessHub extends DurableObject {
 
         case 'create_room': {
           if (att.roomId) this.detachSocket(ws);
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) {
+            account.elo = nextElo;
+            this.updateAccount(ip, account.name, account.color, account.elo);
+          }
           const mode = msg.mode === '2v2' ? '2v2' : '1v1';
           const timeControl = String(msg.timeControl || '10+5').slice(0, 10);
           const chaosSetup = normalizeChaosSetup(msg.chaos);
@@ -564,6 +594,11 @@ export class EvalChessHub extends DurableObject {
         }
 
         case 'join_room': {
+          const nextElo = clampElo(msg.elo);
+          if (nextElo !== null) {
+            account.elo = nextElo;
+            this.updateAccount(ip, account.name, account.color, account.elo);
+          }
           const code = normalizeCode(msg.roomId);
           const room = [...this.rooms.values()].find(r => normalizeCode(r.code) === code);
           if (!room) {
@@ -583,6 +618,7 @@ export class EvalChessHub extends DurableObject {
             existing.disconnectedAt = null;
             existing.name = account.name;
             existing.color = account.color;
+            existing.elo = account.elo ?? existing.elo ?? 1200;
             this.saveRoom(room);
             this.setAttachment(ws, { ip, roomId: room.id, playerId: existing.id });
             this.broadcastState(room, 'room_state');

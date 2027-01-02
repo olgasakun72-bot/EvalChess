@@ -14,10 +14,10 @@ const BUILTIN_CLOUD_WS = (() => {
 export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 export type WsMessage =
-  | { type: 'update_profile'; name: string }
-  | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference; chaos?: ChaosSetup }
+  | { type: 'update_profile'; name?: string; elo?: number }
+  | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference; chaos?: ChaosSetup; elo?: number }
   | { type: 'chaos_action'; action: ChaosAction }
-  | { type: 'join_room'; roomId: string; playerId?: string }
+  | { type: 'join_room'; roomId: string; playerId?: string; elo?: number }
   | { type: 'sync_room' }
   | { type: 'ping' }
   | { type: 'leave_room' }

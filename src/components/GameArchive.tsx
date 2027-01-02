@@ -1,5 +1,4 @@
 import type { ArchivedGame } from '../lib/types';
-import { formatEloDelta } from '../lib/elo';
 import SvgIcon from './SvgIcon';
 
 interface ArchiveProps {
@@ -102,11 +101,6 @@ export default function GameArchive({
                 </div>
               </div>
               <div className="archive-item__score">
-                {typeof game.eloDelta === 'number' && (
-                  <div className={`archive-item__elo ${game.eloDelta >= 0 ? 'archive-item__elo--up' : 'archive-item__elo--down'}`}>
-                    {formatEloDelta(game.eloDelta)}
-                  </div>
-                )}
                 {Object.entries(game.accuracy).map(([name, acc]) => (
                   <div key={name} style={{ fontSize: 11 }}>
                     {name}: {acc.toFixed(0)}%
