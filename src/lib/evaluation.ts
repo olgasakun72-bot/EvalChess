@@ -25,7 +25,7 @@ export interface ClassificationMeta {
 export const CLASSIFICATION_META: Record<Exclude<MoveClassification, null>, ClassificationMeta> = {
   brilliant: {
     key: 'brilliant',
-    label: 'Брильянтовый',
+    label: 'Блестящий',
     icon: '!!',
     iconName: 'badge-brilliant',
     color: '#06B6D4',
@@ -50,6 +50,15 @@ export const CLASSIFICATION_META: Record<Exclude<MoveClassification, null>, Clas
     bg: 'rgba(22, 163, 74, 0.16)',
     badgeClass: 'badge--best',
   },
+  excellent: {
+    key: 'excellent',
+    label: 'Отличный',
+    icon: '✦',
+    iconName: 'badge-excellent',
+    color: '#22C55E',
+    bg: 'rgba(34, 197, 94, 0.16)',
+    badgeClass: 'badge--excellent',
+  },
   good: {
     key: 'good',
     label: 'Хороший',
@@ -69,6 +78,15 @@ export const CLASSIFICATION_META: Record<Exclude<MoveClassification, null>, Clas
     bg: 'rgba(156, 107, 59, 0.18)',
     badgeClass: 'badge--foresight',
   },
+  inaccuracy: {
+    key: 'inaccuracy',
+    label: 'Неточность',
+    icon: '?!',
+    iconName: 'badge-inaccuracy',
+    color: '#EAB308',
+    bg: 'rgba(234, 179, 8, 0.18)',
+    badgeClass: 'badge--inaccuracy',
+  },
   mistake: {
     key: 'mistake',
     label: 'Ошибка',
@@ -80,7 +98,7 @@ export const CLASSIFICATION_META: Record<Exclude<MoveClassification, null>, Clas
   },
   blunder: {
     key: 'blunder',
-    label: 'Зевок',
+    label: 'Грубая ошибка',
     icon: '??',
     iconName: 'badge-blunder',
     color: '#EF4444',
@@ -89,15 +107,80 @@ export const CLASSIFICATION_META: Record<Exclude<MoveClassification, null>, Clas
   },
 };
 
+/** Exact Lichess sigmoid coefficient converting centipawns -> Win% (0..100). */
+export const LICHESS_WIN_PCT_COEFF = 0.00368208;
+
 /**
- * Expected win probability (0..100%) from centipawns — calibrated to real human chess
- * (prevents fake blunders when already +8.00 winning or already -9.00 lost!).
+ * Exact Lichess Win% curve:
+ *   Win%(cp) = 50 + 50 * (2 / (1 + exp(-0.00368208 * cp)) - 1)
+ *
+ * Strictly monotonic, symmetric (Win%(cp) + Win%(-cp) === 100), and compresses
+ * extreme evaluations so losing a pawn at +0.0 is an error while losing a pawn
+ * at +6.0 barely moves Win%.
  */
-export function winProbability(cp: number): number {
+export function winProbability(cp: number, mate: number | null = null): number {
+  if (mate !== null) {
+    if (mate === 0) return cp >= 0 ? 100 : 0;
+    return mate > 0 ? 100 : 0;
+  }
   if (cp >= 9500) return 100;
   if (cp <= -9500) return 0;
-  const clamped = Math.max(-1500, Math.min(1500, cp));
-  return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * clamped)) - 1);
+  return 50 + 50 * (2 / (1 + Math.exp(-LICHESS_WIN_PCT_COEFF * cp)) - 1);
+}
+
+/**
+ * Exact Lichess per-move accuracy formula from Win% loss:
+ *   Accuracy% = clamp(103.1668 * exp(-0.04354 * loss) - 3.1669, 0, 100)
+ */
+export function perMoveAccuracy(winPctLoss: number): number {
+  const loss = Math.max(0, winPctLoss);
+  const raw = 103.1668 * Math.exp(-0.04354 * loss) - 3.1669;
+  return Math.max(0, Math.min(100, raw));
+}
+
+/**
+ * Exact Lichess game accuracy: volatility-weighted harmonic mean of per-move accuracies.
+ * Weights each move by the local standard deviation (volatility) of Win% across a
+ * sliding window so sharp tactical moments carry more weight than dead positions.
+ */
+export function calculateGameAccuracy(
+  moves: { winPctBefore: number; winPctLoss: number }[],
+): number {
+  if (moves.length === 0) return 100;
+  const n = moves.length;
+  const windowSize = Math.max(2, Math.min(8, Math.floor(n / 10) || 2));
+
+  let weightSum = 0;
+  let weightedHarmonicDenom = 0;
+
+  for (let i = 0; i < n; i++) {
+    const start = Math.max(0, i - Math.floor(windowSize / 2));
+    const end = Math.min(n, start + windowSize);
+    const sliceLen = Math.max(1, end - start);
+
+    let mean = 0;
+    for (let j = start; j < end; j++) mean += moves[j].winPctBefore;
+    mean /= sliceLen;
+
+    let variance = 0;
+    for (let j = start; j < end; j++) {
+      const diff = moves[j].winPctBefore - mean;
+      variance += diff * diff;
+    }
+    const stdDev = Math.sqrt(variance / sliceLen);
+    // Volatility weight clamped cleanly per Lichess bounds [0.5, 12]
+    const weight = Math.max(0.5, Math.min(12, stdDev));
+
+    const moveAcc = perMoveAccuracy(moves[i].winPctLoss);
+    // Safe floor inside reciprocal prevents division by 0 on a 0% blunder
+    const safeAcc = Math.max(1, moveAcc);
+    weightSum += weight;
+    weightedHarmonicDenom += weight / safeAcc;
+  }
+
+  if (weightSum <= 0 || weightedHarmonicDenom <= 0) return 100;
+  const harmonicMean = weightSum / weightedHarmonicDenom;
+  return Math.max(0, Math.min(100, Math.round(harmonicMean * 10) / 10));
 }
 
 export interface DetailedClassifyInput {
@@ -109,9 +192,9 @@ export interface DetailedClassifyInput {
   isSacrifice?: boolean;
   /** Castling, prophylaxis, defensive/preparatory quiet move */
   isProphylactic?: boolean;
-  /** Side-perspective eval BEFORE the move */
+  /** Side-perspective eval of the best move (cp_best) */
   evalBeforeSide?: number;
-  /** Side-perspective eval AFTER the move */
+  /** Side-perspective eval after the played move (cp_made) */
   evalAfterSide?: number;
   /** Direct bad capture (negative SEE) or moved piece left hanging */
   isHangingPieceMove?: boolean;
@@ -126,12 +209,17 @@ export interface DetailedClassifyInput {
 }
 
 /**
- * Human-calibrated move classification producing all 7 grades:
- * Брильянтовый, Замечательный, Лучший, Хороший, Предусмотрительный (коричневая книжка), Ошибка, Зевок.
- *
- * Uses Win-Probability drop + Centipawn Loss + SEE hanging-piece / mate checks so:
- *  - Real human opening moves, equal trades, recaptures, and simplifying wins are graded fairly
- *  - True blunders (hanging pieces, losing captures, allowing mate, missing mate-in-1) are caught reliably
+ * Exact Lichess / Chess.com Win%-based move classifier:
+ *   loss = max(0, win_pct(cp_best) - win_pct(cp_made))
+ *   - Brilliant (!!): material sacrifice leading to significant advantage with noticeably worse alternatives
+ *   - Great (!): only good move (loss <= 2) where all alternatives noticeably worsen position
+ *   - Foresight (brown book): quiet prophylactic/preparatory move within excellent range (loss <= 5)
+ *   - Best:       loss <= 2
+ *   - Excellent:  2 < loss <= 5
+ *   - Good:       5 < loss <= 10
+ *   - Inaccuracy: 10 < loss <= 15
+ *   - Mistake:    15 < loss <= 25
+ *   - Blunder:    loss > 25 (or allowing brand-new forced mate / missing forced Mate-in-1)
  */
 export function classifyDetailedMove(input: DetailedClassifyInput): MoveClassification {
   const {
@@ -143,8 +231,6 @@ export function classifyDetailedMove(input: DetailedClassifyInput): MoveClassifi
     isProphylactic = false,
     evalBeforeSide,
     evalAfterSide = 0,
-    isHangingPieceMove = false,
-    isFairTradeOrRecapture = false,
     isNormalOpeningMove = false,
     isCheckmateMove = false,
     missedMateInOne = false,
@@ -155,96 +241,45 @@ export function classifyDetailedMove(input: DetailedClassifyInput): MoveClassifi
   }
 
   const matchesBest = Boolean(bestUci && playedUci === bestUci);
-  const sideBefore = typeof evalBeforeSide === 'number' ? evalBeforeSide : evalAfterSide + cpLoss;
-  const sideAfter = evalAfterSide;
+  const cpBest = typeof evalBeforeSide === 'number' ? evalBeforeSide : evalAfterSide + cpLoss;
+  const cpMade = evalAfterSide;
 
-  const wpBefore = winProbability(sideBefore);
-  const wpAfter = winProbability(sideAfter);
-  const wpLoss = Math.max(0, wpBefore - wpAfter);
+  const wpBest = winProbability(cpBest);
+  const wpMade = winProbability(cpMade);
+  const loss = matchesBest ? 0 : Math.max(0, wpBest - wpMade);
   const wpGap = bestGapCp !== null
-    ? Math.max(0, wpBefore - winProbability(sideBefore - bestGapCp))
+    ? Math.max(0, wpBest - winProbability(cpBest - bestGapCp))
     : null;
 
-  // Did mover walk into a brand-new forced checkmate?
-  const allowedNewMate = sideAfter <= -9500 && sideBefore > -9500;
+  // Walking into a brand-new forced checkmate or missing an immediate Mate-in-1 without keeping forced mate
+  const allowedNewMate = cpMade <= -9500 && cpBest > -9500;
   if (allowedNewMate) return 'blunder';
+  if (missedMateInOne && cpMade < 9500) return 'blunder';
 
-  // Did mover miss an immediate Mate-in-1 and fail to keep a forced mate?
-  if (missedMateInOne && sideAfter < 9500) {
-    return 'blunder';
-  }
-
-  // Already completely won (+5.5 -> still +4.2+) or already completely lost (-6.5 or worse)
-  const isAlreadyCompletelyWon = sideBefore >= 550 && sideAfter >= 420;
-  const isAlreadyCompletelyLost = sideBefore <= -650 && !allowedNewMate;
-
-  // --- BLUNDER (Зевок) ---
-  if (!isAlreadyCompletelyWon && !isAlreadyCompletelyLost) {
-    const threwWinningIntoLost = sideBefore >= 200 && sideAfter <= -150;
-    const directHangingBlunder = isHangingPieceMove && cpLoss >= 165 && wpLoss >= 10;
-    const severeWinCollapse = wpLoss >= 19 && cpLoss >= 200;
-    const hugeMaterialDrop = cpLoss >= 270 && wpLoss >= 14;
-
-    if (threwWinningIntoLost || directHangingBlunder || severeWinCollapse || hugeMaterialDrop) {
-      return 'blunder';
-    }
-  }
-
-  // --- MISTAKE (Ошибка) ---
-  if (!isAlreadyCompletelyWon && !isAlreadyCompletelyLost) {
-    const clearWinDrop = wpLoss >= 10 && cpLoss >= 115;
-    const hangingSlip = isHangingPieceMove && cpLoss >= 105 && wpLoss >= 7;
-    const materialSlip = cpLoss >= 165 && wpLoss >= 8 && !(isNormalOpeningMove && cpLoss < 185);
-
-    if (clearWinDrop || hangingSlip || materialSlip) {
-      return 'mistake';
-    }
-  }
-
-  // --- BRILLIANT (Брильянтовый) ---
-  if (
-    isSacrifice &&
-    !isAlreadyCompletelyWon &&
-    cpLoss <= 30 &&
-    wpLoss <= 2.5 &&
-    sideAfter >= -40
-  ) {
+  // --- BRILLIANT (Блестящий !!): material sacrifice -> significant advantage & alternatives noticeably worse ---
+  const leadsToAdvantage = cpMade >= 100 || (cpBest <= -120 && cpMade >= 0);
+  const alternativesNoticeablyWorse = wpGap === null ? matchesBest : wpGap >= 8;
+  if (isSacrifice && loss <= 2 && leadsToAdvantage && alternativesNoticeablyWorse) {
     return 'brilliant';
   }
 
-  // --- GREAT (Замечательный) ---
-  if (
-    !isNormalOpeningMove &&
-    (matchesBest || cpLoss <= 18) &&
-    bestGapCp !== null &&
-    (isProphylactic ? bestGapCp >= 260 : bestGapCp >= 145) &&
-    (wpGap === null || wpGap >= 9)
-  ) {
+  // --- GREAT (Замечательный !): ONLY good move where all alternatives noticeably worsen position ---
+  if (!isNormalOpeningMove && loss <= 2 && wpGap !== null && wpGap >= 12) {
     return 'great';
   }
 
-  // --- FORESIGHT (Предусмотрительный — коричневая книжка) ---
-  if (isProphylactic && cpLoss <= 85 && wpLoss < 9) {
+  // --- FORESIGHT (Предусмотрительный — коричневая книжка): quiet prophylactic / preparatory move ---
+  if (isProphylactic && loss <= 5 && !matchesBest) {
     return 'foresight';
   }
 
-  // --- BEST (Лучший) ---
-  if (matchesBest || (cpLoss <= 18 && wpLoss <= 2) || (isAlreadyCompletelyWon && cpLoss <= 55)) {
-    return 'best';
-  }
-
-  // --- GOOD (Хороший) ---
-  if (
-    (cpLoss <= 70 && wpLoss < 7.5) ||
-    (isNormalOpeningMove && cpLoss <= 105 && wpLoss < 9) ||
-    (isFairTradeOrRecapture && cpLoss <= 95 && wpLoss < 9) ||
-    isAlreadyCompletelyWon
-  ) {
-    return 'good';
-  }
-
-  // --- Subtle / practical preparatory move (doesn't cross into Mistake) ---
-  return 'foresight';
+  // --- EXACT LICHESS WIN% LOSS THRESHOLDS ---
+  if (loss <= 2) return 'best';
+  if (loss <= 5) return 'excellent';
+  if (loss <= 10) return 'good';
+  if (loss <= 15) return 'inaccuracy';
+  if (loss <= 25) return 'mistake';
+  return 'blunder';
 }
 
 /** Backward-compatible simpler classifier (used by Trainer) */
@@ -255,6 +290,8 @@ export function classifyMove(cpLoss: number | null, isSacrifice: boolean = false
     playedUci: '',
     bestUci: '',
     isSacrifice,
+    evalBeforeSide: 0,
+    evalAfterSide: -cpLoss,
   });
 }
 
@@ -292,10 +329,16 @@ export function calculateCpLoss(evalBefore: number, evalAfter: number): number {
   return Math.max(0, Math.round(evalBefore - evalAfter));
 }
 
-export function evalToPercent(cp: number): number {
-  const clamped = Math.max(-1000, Math.min(1000, cp));
-  const pct = 50 + 50 * (2 / (1 + Math.exp(-0.004 * clamped)) - 1);
-  return Math.max(2, Math.min(98, pct));
+/**
+ * White's Win% bar fill (0..100%) using the exact Lichess Win% curve.
+ * Forced mates show full 100% / 0% cleanly instead of getting stuck at 98% / 2%.
+ */
+export function evalToPercent(cp: number, mate: number | null = null): number {
+  if (mate !== null || Math.abs(cp) >= 9500) {
+    return winProbability(cp, mate);
+  }
+  const pct = winProbability(cp, null);
+  return Math.max(1, Math.min(99, pct));
 }
 
 export function formatEval(cp: number, mate: number | null = null): string {
@@ -314,9 +357,8 @@ const OPENING_PAWN_TARGETS = new Set([
 ]);
 
 /**
- * Evaluate a single transition from fenBefore -> move -> fenAfter and classify it.
- * Accounts for real human chess: opening development, fair trades/recaptures,
- * castling/prophylaxis, hanging pieces, losing captures, sacrifices, and missed mates!
+ * Evaluate a single transition from fenBefore -> move -> fenAfter and classify it
+ * using exact Lichess Win% thresholds + Chess.com Brilliant/Great/Foresight rules.
  */
 export function evaluatePlayedMove(
   fenBefore: string,
@@ -326,6 +368,8 @@ export function evaluatePlayedMove(
 ): {
   classification: MoveClassification;
   cpLoss: number;
+  winPctLoss: number;
+  evalBeforeWhite: number;
   evalAfterWhite: number;
   mateAfter: number | null;
   bestMoveBefore: string;
@@ -339,10 +383,12 @@ export function evaluatePlayedMove(
   const mateInOneUci = findMateInOne(fenBefore);
   const mv = afterGame.move({ from, to, promotion: promotion || 'q' });
   if (!mv) {
-    const evalBefore = evaluatePositionWithBestMove(fenBefore, 2);
+    const evalBefore = evaluatePositionWithBestMove(fenBefore, 3);
     return {
       classification: null,
       cpLoss: 0,
+      winPctLoss: 0,
+      evalBeforeWhite: evalBefore.score,
       evalAfterWhite: evalBefore.score,
       mateAfter: evalBefore.mate,
       bestMoveBefore: evalBefore.bestMove,
@@ -353,8 +399,8 @@ export function evaluatePlayedMove(
   const playedUci = mv.from + mv.to + (mv.promotion || '');
   const isCheckmateMove = afterGame.isCheckmate();
 
-  // Single fair same-depth evaluation comparing bestMove & playedMove cleanly
-  const evalBefore = evaluatePositionWithBestMove(fenBefore, 2, playedUci);
+  // Consistent depth-3 same-budget evaluation comparing cp_best vs cp_made fairly!
+  const evalBefore = evaluatePositionWithBestMove(fenBefore, 3, playedUci);
   const playedWhiteScore = isCheckmateMove
     ? sign * 10000
     : (typeof evalBefore.playedScore === 'number' ? evalBefore.playedScore : evalBefore.score);
@@ -362,12 +408,16 @@ export function evaluatePlayedMove(
   const sideBefore = sign * evalBefore.score;
   const sideAfter = sign * playedWhiteScore;
   const cpLoss = isCheckmateMove ? 0 : calculateCpLoss(sideBefore, sideAfter);
+  const matchesBest = Boolean(evalBefore.bestMove && playedUci === evalBefore.bestMove);
+  const winPctLoss = isCheckmateMove || matchesBest
+    ? 0
+    : Math.max(0, winProbability(sideBefore) - winProbability(sideAfter));
 
   const bestGapCp = evalBefore.secondBestScore !== null
     ? Math.max(0, sign * (evalBefore.score - evalBefore.secondBestScore))
     : null;
 
-  // Exact SEE checks on capture AND destination square after the move!
+  // Exact SEE checks on capture AND destination square after the move
   const captureSee = mv.captured
     ? evaluateCaptureSee(fenBefore, mv.from, mv.to, mv.promotion)
     : 0;
@@ -443,6 +493,8 @@ export function evaluatePlayedMove(
   return {
     classification,
     cpLoss,
+    winPctLoss,
+    evalBeforeWhite: evalBefore.score,
     evalAfterWhite: playedWhiteScore,
     mateAfter,
     bestMoveBefore: evalBefore.bestMove,

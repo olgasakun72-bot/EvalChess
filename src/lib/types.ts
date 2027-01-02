@@ -11,8 +11,10 @@ export type MoveClassification =
   | 'brilliant'
   | 'great'
   | 'best'
+  | 'excellent'
   | 'good'
   | 'foresight'
+  | 'inaccuracy'
   | 'mistake'
   | 'blunder'
   | null;
@@ -86,6 +88,10 @@ export interface MoveRecord {
   color: PieceColor;
   playerIndex: number;
   evaluation: number | null;
+  /** White-perspective centipawn evaluation right before this move */
+  evalBeforeWhite?: number | null;
+  /** Lichess Win% surrendered on this move (0..100) */
+  winPctLoss?: number | null;
   bestMove: string | null;
   bestMoveSan?: string | null;
   cpLoss: number | null;

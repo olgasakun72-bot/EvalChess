@@ -2,6 +2,17 @@ import { formatEval, evalToPercent } from '../lib/evaluation';
 import SvgIcon from './SvgIcon';
 import type { EvalState } from '../lib/types';
 
+export interface AdminAutoMoveControls {
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  minSec: number;
+  maxSec: number;
+  /** Remaining seconds while thinking before executing the auto-move, or null when idle */
+  countdownSec: number | null;
+  /** Optional quick button to play immediately instead of waiting for countdown */
+  onPlayNow?: () => void;
+}
+
 interface EvalBarProps {
   eval: EvalState | null;
   /** Enabled for History/Replay and for a verified global administrator. */
@@ -10,9 +21,17 @@ interface EvalBarProps {
   autoHint?: boolean;
   /** Indicates live Ctrl-calculation preview evaluation */
   isCalcPreview?: boolean;
+  /** Strictly admin-only auto-move toggle shown inside hints (undefined for regular players!) */
+  adminAutoMove?: AdminAutoMoveControls;
 }
 
-export default function EvalSection({ eval: evalState, showBestMove = false, autoHint = false, isCalcPreview = false }: EvalBarProps) {
+export default function EvalSection({
+  eval: evalState,
+  showBestMove = false,
+  autoHint = false,
+  isCalcPreview = false,
+  adminAutoMove,
+}: EvalBarProps) {
   if (!evalState) {
     return (
       <div className="eval-section">
@@ -24,21 +43,38 @@ export default function EvalSection({ eval: evalState, showBestMove = false, aut
           <div className="eval-bar__mid" />
         </div>
         <div className="eval-section__pending">Анализ позиции…</div>
+        {adminAutoMove && (
+          <div className="eval-section__admin-auto">
+            <label className="eval-section__auto-toggle">
+              <input
+                type="checkbox"
+                checked={adminAutoMove.enabled}
+                onChange={e => adminAutoMove.onToggle(e.target.checked)}
+              />
+              <span>Авто-ходы ({adminAutoMove.minSec}–{adminAutoMove.maxSec}с)</span>
+            </label>
+            {adminAutoMove.enabled && adminAutoMove.countdownSec !== null && (
+              <span className="eval-section__auto-countdown">
+                Ход через {adminAutoMove.countdownSec}с…
+              </span>
+            )}
+          </div>
+        )}
       </div>
     );
   }
 
-  const pct = evalToPercent(evalState.score);
+  const pct = evalToPercent(evalState.score, evalState.mate);
   const whitePct = Math.round(pct);
   const blackPct = 100 - whitePct;
   const formatted = formatEval(evalState.score, evalState.mate);
 
   let advantage: 'white' | 'black' | 'equal' = 'equal';
   if (evalState.mate !== null) {
-    advantage = evalState.mate >= 0 ? 'white' : 'black';
-  } else if (evalState.score >= 50) {
+    advantage = (evalState.mate === 0 ? evalState.score >= 0 : evalState.mate > 0) ? 'white' : 'black';
+  } else if (whitePct >= 55) {
     advantage = 'white';
-  } else if (evalState.score <= -50) {
+  } else if (blackPct >= 55) {
     advantage = 'black';
   }
 
@@ -93,6 +129,36 @@ export default function EvalSection({ eval: evalState, showBestMove = false, aut
               ? `${evalState.bestMoveSan} (${evalState.bestMove})`
               : evalState.bestMove || '—'}
           </span>
+        </div>
+      )}
+
+      {adminAutoMove && (
+        <div className="eval-section__admin-auto">
+          <label className="eval-section__auto-toggle">
+            <input
+              type="checkbox"
+              checked={adminAutoMove.enabled}
+              onChange={e => adminAutoMove.onToggle(e.target.checked)}
+            />
+            <span>Авто-ходы ({adminAutoMove.minSec}–{adminAutoMove.maxSec}с)</span>
+          </label>
+          {adminAutoMove.enabled && adminAutoMove.countdownSec !== null && (
+            <div className="eval-section__auto-status">
+              <span className="eval-section__auto-countdown">
+                Ход через {adminAutoMove.countdownSec}с…
+              </span>
+              {adminAutoMove.onPlayNow && (
+                <button
+                  type="button"
+                  className="eval-section__auto-now"
+                  onClick={adminAutoMove.onPlayNow}
+                  title="Сделать ход немедленно"
+                >
+                  Сейчас
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

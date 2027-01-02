@@ -6,10 +6,12 @@ import MovesList from './MovesList';
 import SvgIcon from './SvgIcon';
 import { evaluatePositionWithBestMove } from '../lib/stockfish';
 import {
+  calculateGameAccuracy,
   evaluatePlayedMove,
   getBadgeColor,
   getBadgeIconUrl,
   getBadgeLabel,
+  winProbability,
 } from '../lib/evaluation';
 import type { ArchivedGame, Arrow, EvalState, MoveClassification, MoveRecord } from '../lib/types';
 
@@ -27,6 +29,8 @@ interface AnalyzedStep {
   color: 'w' | 'b';
   classification: MoveClassification;
   cpLoss: number;
+  winPctLoss: number;
+  evalBeforeWhite: number;
   evalAfterWhite: number;
   mateAfter: number | null;
   bestMoveBefore: string;
@@ -42,7 +46,7 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
   const { steps, initialEval } = useMemo(() => {
     const list: AnalyzedStep[] = [];
     const startChess = new Chess(game.initialFen || undefined);
-    const initEv = evaluatePositionWithBestMove(startChess.fen(), 2);
+    const initEv = evaluatePositionWithBestMove(startChess.fen(), 3);
 
     try {
       const chess = new Chess(game.initialFen || undefined);
@@ -90,6 +94,13 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
           const mateAfter = Math.abs(c.evaluation) >= 9800
             ? (c.evaluation >= 0 ? 1 : -1)
             : null;
+          const sign = mv.color === 'w' ? 1 : -1;
+          const evalBeforeWhite = typeof c.evalBeforeWhite === 'number'
+            ? c.evalBeforeWhite
+            : c.evaluation + sign * c.cpLoss;
+          const winPctLoss = typeof c.winPctLoss === 'number'
+            ? c.winPctLoss
+            : Math.max(0, winProbability(sign * evalBeforeWhite) - winProbability(sign * c.evaluation));
           list.push({
             fenBefore,
             fenAfter: chess.fen(),
@@ -99,6 +110,8 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
             color: mv.color,
             classification: c.classification,
             cpLoss: c.cpLoss,
+            winPctLoss,
+            evalBeforeWhite,
             evalAfterWhite: c.evaluation,
             mateAfter,
             bestMoveBefore: c.bestMove,
@@ -115,6 +128,8 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
             color: mv.color,
             classification: analyzed.classification,
             cpLoss: analyzed.cpLoss,
+            winPctLoss: analyzed.winPctLoss,
+            evalBeforeWhite: analyzed.evalBeforeWhite,
             evalAfterWhite: analyzed.evalAfterWhite,
             mateAfter: analyzed.mateAfter,
             bestMoveBefore: analyzed.bestMoveBefore,
@@ -204,7 +219,7 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
 
   const summary = useMemo(() => {
     const counts: Record<string, number> = {
-      brilliant: 0, great: 0, best: 0, good: 0, foresight: 0, mistake: 0, blunder: 0,
+      brilliant: 0, great: 0, best: 0, excellent: 0, good: 0, foresight: 0, inaccuracy: 0, mistake: 0, blunder: 0,
     };
     for (const s of steps) {
       if (s.classification && counts[s.classification] !== undefined) {
@@ -213,6 +228,20 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
     }
     return counts;
   }, [steps]);
+
+  const displayedAccuracy = useMemo(() => {
+    if (Object.keys(game.accuracy).length > 0) return game.accuracy;
+    const whiteEntries = steps
+      .filter(s => s.color === 'w')
+      .map(s => ({ winPctBefore: winProbability(s.evalBeforeWhite), winPctLoss: s.winPctLoss }));
+    const blackEntries = steps
+      .filter(s => s.color === 'b')
+      .map(s => ({ winPctBefore: winProbability(-s.evalBeforeWhite), winPctLoss: s.winPctLoss }));
+    const out: Record<string, number> = {};
+    if (whiteEntries.length > 0) out['Белые'] = calculateGameAccuracy(whiteEntries);
+    if (blackEntries.length > 0) out['Чёрные'] = calculateGameAccuracy(blackEntries);
+    return out;
+  }, [game.accuracy, steps]);
 
   const lastMove = currentStep ? { from: currentStep.from, to: currentStep.to } : null;
   const moveBadge = currentStep?.classification
@@ -303,8 +332,8 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
                       {currentStep.bestMoveBeforeSan || currentStep.bestMoveBefore || '—'}
                     </strong>
                   </span>
-                  {currentStep.cpLoss > 0 && (
-                    <span>Потеря: −{(currentStep.cpLoss / 100).toFixed(2)}</span>
+                  {currentStep.winPctLoss > 0.5 && (
+                    <span>Потеря: −{currentStep.winPctLoss.toFixed(1)}% Win</span>
                   )}
                 </div>
               </div>
@@ -322,14 +351,14 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
 
             {/* Badge & accuracy summary */}
             <div className="replay-summary">
-              {Object.entries(game.accuracy).map(([name, acc]) => (
+              {Object.entries(displayedAccuracy).map(([name, acc]) => (
                 <div key={name} className="replay-summary__acc">
                   <span>{name}</span>
-                  <strong>{acc.toFixed(0)}%</strong>
+                  <strong>{acc.toFixed(1)}%</strong>
                 </div>
               ))}
               <div className="replay-summary__badges">
-                {(['brilliant', 'great', 'best', 'good', 'foresight', 'mistake', 'blunder'] as const).map(key => {
+                {(['brilliant', 'great', 'best', 'excellent', 'good', 'foresight', 'inaccuracy', 'mistake', 'blunder'] as const).map(key => {
                   if (summary[key] <= 0) return null;
                   const iconUrl = getBadgeIconUrl(key);
                   return (

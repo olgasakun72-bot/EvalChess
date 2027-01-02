@@ -19,6 +19,11 @@ interface AdminPanelProps {
   onAccessChanged: () => void;
   autoHintsEnabled: boolean;
   onAutoHintsChange: (enabled: boolean) => void;
+  autoMoveEnabled: boolean;
+  onAutoMoveChange: (enabled: boolean) => void;
+  autoMoveMinSec: number;
+  autoMoveMaxSec: number;
+  onAutoMoveDelayChange: (minSec: number, maxSec: number) => void;
 }
 
 type AdminTab = 'analysis' | 'openings' | 'access';
@@ -67,7 +72,18 @@ function fenAfterLine(moves: string[]): string {
   return fen;
 }
 
-export default function AdminPanel({ currentFen, onClose, onAccessChanged, autoHintsEnabled, onAutoHintsChange }: AdminPanelProps) {
+export default function AdminPanel({
+  currentFen,
+  onClose,
+  onAccessChanged,
+  autoHintsEnabled,
+  onAutoHintsChange,
+  autoMoveEnabled,
+  onAutoMoveChange,
+  autoMoveMinSec,
+  autoMoveMaxSec,
+  onAutoMoveDelayChange,
+}: AdminPanelProps) {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [tab, setTab] = useState<AdminTab>('analysis');
   const [fen, setFen] = useState(currentFen);
@@ -280,6 +296,49 @@ export default function AdminPanel({ currentFen, onClose, onAccessChanged, autoH
                       Показывать лучший ход автоматически
                     </label>
                     <p>Обновляется после каждого хода без отдельной кнопки анализа.</p>
+                  </div>
+                  <div className="admin-live-note">
+                    <div>
+                      <strong>Авто-ходы (только admin)</strong>
+                      <span>{autoMoveEnabled ? `активно (${autoMoveMinSec}–${autoMoveMaxSec}с)` : 'выключены'}</span>
+                    </div>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={autoMoveEnabled}
+                        onChange={event => onAutoMoveChange(event.target.checked)}
+                      />
+                      Выполнять лучший ход автоматически в ваш ход
+                    </label>
+                    <div className="admin-inline-controls">
+                      <label htmlFor="admin-auto-min">Раздумья от (сек)</label>
+                      <input
+                        id="admin-auto-min"
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={autoMoveMinSec}
+                        onChange={e => {
+                          const nextMin = Math.max(1, Math.min(120, Number(e.target.value) || 10));
+                          onAutoMoveDelayChange(nextMin, Math.max(nextMin, autoMoveMaxSec));
+                        }}
+                        style={{ width: 68 }}
+                      />
+                      <label htmlFor="admin-auto-max">до (сек)</label>
+                      <input
+                        id="admin-auto-max"
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={autoMoveMaxSec}
+                        onChange={e => {
+                          const nextMax = Math.max(1, Math.min(120, Number(e.target.value) || 20));
+                          onAutoMoveDelayChange(Math.min(autoMoveMinSec, nextMax), nextMax);
+                        }}
+                        style={{ width: 68 }}
+                      />
+                    </div>
+                    <p>В ваш ход движок случайным образом «думает» {autoMoveMinSec}–{autoMoveMaxSec} секунд и делает сильнейший ход (с защитой от цейтнота).</p>
                   </div>
                   <label htmlFor="admin-fen">FEN позиции</label>
                   <input

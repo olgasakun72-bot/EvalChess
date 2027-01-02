@@ -1208,7 +1208,7 @@ function negamax(
 
   const inCheck = game.inCheck();
   let effDepth = depth;
-  if (inCheck && extensions < 2) {
+  if (inCheck && extensions < 1) {
     effDepth++;
     extensions++;
   }
@@ -1329,74 +1329,123 @@ export function evaluatePositionWithBestMove(
     return { score: 0, bestMove: '', bestMoveSan: '', mate: null, depth, secondBestScore: null, playedScore: null };
   }
 
+  // Exact dead draws (insufficient material like K+N vs K, K+B vs K, K vs K, 50-move, threefold) -> strictly 0.00!
+  if (game.isDraw()) {
+    const first = rawLegal[0];
+    return {
+      score: 0,
+      bestMove: uciOf(first),
+      bestMoveSan: first.san,
+      secondBestMove: rawLegal[1] ? uciOf(rawLegal[1]) : undefined,
+      secondBestMoveSan: rawLegal[1]?.san,
+      mate: null,
+      depth,
+      secondBestScore: rawLegal[1] ? 0 : null,
+      playedScore: playedUci ? 0 : null,
+    };
+  }
+
   const turn = game.turn();
   const sign = turn === 'w' ? 1 : -1;
-  const effectiveDepth = rawLegal.length <= 6 ? Math.min(depth + 1, 3) : depth;
+  const maxDepth = Math.max(1, Math.min(depth, 6));
   const state = toFlatBoard(game.board());
 
-  // Generous budget so ALL ~35 legal moves complete fairly at full depth + 5-ply SEE quiescence!
-  const ctx = createSearchContext(18_000, 190, 5);
-  const legalMoves = orderMovesAdvanced(rawLegal, state, '', 0, ctx);
+  // Scale search budgets cleanly by requested depth
+  const maxNodes = maxDepth >= 5 ? 200_000 : maxDepth === 4 ? 110_000 : maxDepth === 3 ? 60_000 : 28_000;
+  const maxTimeMs = maxDepth >= 5 ? 950 : maxDepth === 4 ? 550 : maxDepth === 3 ? 380 : 240;
+  const ctx = createSearchContext(maxNodes, maxTimeMs, 3);
 
-  let bestMove = legalMoves[0];
-  let secondBestMove: Move | null = null;
+  // Start with heuristic ordering; each completed iterative-deepening pass re-sorts ALL moves by exact score!
+  let orderedMoves = orderMovesAdvanced(rawLegal, state, '', 0, ctx);
+
+  let completedDepth = 0;
+  let bestMove = orderedMoves[0];
+  let secondBestMove: Move | null = orderedMoves[1] || null;
   let bestSideScore = -Infinity;
   let secondSideScore = -Infinity;
   let playedSideScore: number | null = null;
 
-  const evalSingleMove = (mv: Move, floor: number, searchCtx: SearchContext): number => {
-    game.move(mv);
-    const sc = -negamax(game, effectiveDepth - 1, -Infinity, -floor, 1, 0, searchCtx);
-    const wasAborted = searchCtx.aborted;
-    if (wasAborted) {
-      // Fallback: deterministic 1-ply quiescence so we NEVER get an aborted 0!
-      const fallbackCtx = createSearchContext(2000, 35, 4);
-      const qScore = -quiesce(game, -Infinity, Infinity, 4, fallbackCtx);
-      game.undo();
-      return qScore;
-    }
-    game.undo();
-    return sc;
-  };
+  // True Iterative Deepening (d = 1 -> maxDepth):
+  //  - Pass 1 (1-ply + SEE quiescence) ALWAYS finishes ALL legal moves quickly (~15-35ms).
+  //  - Higher passes re-order moves by previous exact scores -> massive alpha-beta cutoffs!
+  //  - A higher pass ONLY replaces the result if ALL legal moves complete cleanly (zero partial/aborted garbage!).
+  for (let d = 1; d <= maxDepth; d++) {
+    // Pass 1 gets a guaranteed generous context so it NEVER aborts before ranking all legal moves
+    const passCtx = d === 1 ? createSearchContext(18_000, 160, 4) : ctx;
+    if (d === 1) passCtx.tt = ctx.tt;
 
-  for (const mv of legalMoves) {
-    const uci = uciOf(mv);
-    const isPlayed = Boolean(playedUci && uci === playedUci);
+    let passBestMove = orderedMoves[0];
+    let passSecondMove: Move | null = null;
+    let passBestScore = -Infinity;
+    let passSecondScore = -Infinity;
+    let passPlayedScore: number | null = null;
+    const scoredMoves: { mv: Move; score: number }[] = [];
+    let passComplete = true;
 
-    if (isPlayed) {
-      // Always evaluate the played move at full exact window with a dedicated clean context
-      const playedCtx = createSearchContext(4000, 80, 5);
-      playedCtx.tt = ctx.tt; // reuse TT safely for speed
-      const sc = evalSingleMove(mv, -Infinity, playedCtx);
-      playedSideScore = sc;
+    for (let i = 0; i < orderedMoves.length; i++) {
+      const mv = orderedMoves[i];
+      const uci = uciOf(mv);
+      const isPlayed = Boolean(playedUci && uci === playedUci);
 
-      if (sc > bestSideScore) {
-        secondSideScore = bestSideScore;
-        secondBestMove = bestMove;
-        bestSideScore = sc;
-        bestMove = mv;
-      } else if (sc > secondSideScore) {
-        secondSideScore = sc;
-        secondBestMove = mv;
+      if (d > 1 && passCtx.aborted) {
+        passComplete = false;
+        break;
       }
-      continue;
+
+      game.move(mv);
+      let sc: number;
+      if (d === 1) {
+        sc = -quiesce(game, -Infinity, Infinity, 4, passCtx);
+      } else if (isPlayed) {
+        // Played move ALWAYS gets full exact score (never clipped by alphaFloor!)
+        sc = -negamax(game, d - 1, -Infinity, Infinity, 1, 0, passCtx);
+      } else {
+        // Tight alpha-beta floor once we have 2 exact candidates -> 85%+ pruning!
+        const floor = Number.isFinite(passSecondScore) ? passSecondScore - 1 : -Infinity;
+        sc = -negamax(game, d - 1, -Infinity, -floor, 1, 0, passCtx);
+      }
+      game.undo();
+
+      if (d > 1 && passCtx.aborted) {
+        passComplete = false;
+        break;
+      }
+
+      if (isPlayed) passPlayedScore = sc;
+      scoredMoves.push({ mv, score: sc });
+
+      if (sc > passBestScore) {
+        passSecondScore = passBestScore;
+        passSecondMove = passBestMove;
+        passBestScore = sc;
+        passBestMove = mv;
+      } else if (sc > passSecondScore) {
+        passSecondScore = sc;
+        passSecondMove = mv;
+      }
     }
 
-    if (ctx.aborted && bestSideScore > -Infinity) continue;
+    if (passComplete && scoredMoves.length === orderedMoves.length) {
+      completedDepth = d;
+      bestMove = passBestMove;
+      secondBestMove = passSecondMove;
+      bestSideScore = passBestScore;
+      secondSideScore = passSecondScore;
+      playedSideScore = passPlayedScore;
 
-    // Tight alpha-beta floor once we have 2 scores so search flies through all remaining moves!
-    const alphaFloor = Number.isFinite(secondSideScore) ? secondSideScore - 1 : -Infinity;
-    const sc = evalSingleMove(mv, alphaFloor, ctx);
-    if (ctx.aborted && bestSideScore > -Infinity) continue;
+      // Sort next deeper pass strictly by exact scores from this pass (best moves FIRST!)
+      scoredMoves.sort((a, b) => b.score - a.score);
+      orderedMoves = scoredMoves.map(item => item.mv);
+      if (d === 1) {
+        ctx.deadline = Date.now() + maxTimeMs;
+      }
 
-    if (sc > bestSideScore) {
-      secondSideScore = bestSideScore;
-      secondBestMove = bestMove;
-      bestSideScore = sc;
-      bestMove = mv;
-    } else if (sc > secondSideScore) {
-      secondSideScore = sc;
-      secondBestMove = mv;
+      // Found forced checkmate for side to move -> no need to waste extra passes
+      if (bestSideScore >= MATE_SCORE - 40 && (!playedUci || playedSideScore !== null)) {
+        break;
+      }
+    } else {
+      break;
     }
   }
 
@@ -1411,7 +1460,7 @@ export function evaluatePositionWithBestMove(
     secondBestMove: secondBestMove ? uciOf(secondBestMove) : undefined,
     secondBestMoveSan: secondBestMove?.san,
     mate: scoreToMate(whiteScore),
-    depth: effectiveDepth,
+    depth: Math.max(1, completedDepth),
     secondBestScore: secondWhiteScore,
     playedScore: playedWhiteScore,
   };

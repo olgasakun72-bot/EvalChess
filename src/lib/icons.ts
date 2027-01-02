@@ -54,8 +54,10 @@ export type IconName =
   | 'badge-brilliant'
   | 'badge-great'
   | 'badge-best'
+  | 'badge-excellent'
   | 'badge-good'
   | 'badge-foresight'
+  | 'badge-inaccuracy'
   | 'badge-mistake'
   | 'badge-blunder';
 
@@ -332,6 +334,11 @@ export const ICON_URLS: Record<IconName, string> = {
       <path d="M12 3.2l2.6 5.4 6 .8-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.3-4.2 6-.8L12 3.2z" fill="#FFFFFF"/>
     </svg>
   `),
+  'badge-excellent': svgDataUrl(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+      <path d="M12 3.5l2.2 6.3 6.3 2.2-6.3 2.2L12 20.5l-2.2-6.3-6.3-2.2 6.3-2.2L12 3.5z" fill="#FFFFFF"/>
+    </svg>
+  `),
   'badge-good': svgDataUrl(`
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
       <path d="M5.2 12.6l4.4 4.5 9.2-9.6" stroke="#FFFFFF" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>
@@ -343,6 +350,14 @@ export const ICON_URLS: Record<IconName, string> = {
       <path d="M12 6.8C10.2 5.4 7.4 5 4.5 5.4v12.1c2.9-.4 5.7.1 7.5 1.5 1.8-1.4 4.6-1.9 7.5-1.5V5.4c-2.9-.4-5.7 0-7.5 1.4z" fill="#FFFBEB" stroke="#FFFFFF" stroke-width="1.4" stroke-linejoin="round"/>
       <path d="M12 6.8V19" stroke="#7C5229" stroke-width="1.8" stroke-linecap="round"/>
       <path d="M6.8 9.2h3M6.8 12.2h3M14.2 9.2h3M14.2 12.2h3" stroke="#9C6B3B" stroke-width="1.3" stroke-linecap="round"/>
+    </svg>
+  `),
+  'badge-inaccuracy': svgDataUrl(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+      <path d="M5.5 8.5a2.6 2.6 0 1 1 4.4 1.9c-.9.7-1.8 1.2-1.8 2.6" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="8.1" cy="18" r="1.6" fill="#FFFFFF"/>
+      <path d="M16.6 5.5v8.2" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round"/>
+      <circle cx="16.6" cy="18" r="1.6" fill="#FFFFFF"/>
     </svg>
   `),
   'badge-mistake': svgDataUrl(`

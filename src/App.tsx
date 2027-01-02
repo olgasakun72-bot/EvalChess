@@ -32,7 +32,12 @@ import {
   type ChaosAction,
   type ChaosSetup,
 } from './lib/chaos';
-import { evaluatePlayedMove, evaluatePlayedMoveAsync } from './lib/evaluation';
+import {
+  calculateGameAccuracy,
+  evaluatePlayedMove,
+  evaluatePlayedMoveAsync,
+  winProbability,
+} from './lib/evaluation';
 import {
   BOT_DIFFICULTY_LIST,
   BOT_PRESETS,
@@ -408,8 +413,19 @@ function AppInner() {
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [adminRefreshKey, setAdminRefreshKey] = useState(0);
   const [adminAutoHints, setAdminAutoHints] = useState(true);
+  const [adminAutoMove, setAdminAutoMove] = useState(false);
+  const [adminAutoMoveMinSec, setAdminAutoMoveMinSec] = useState(10);
+  const [adminAutoMoveMaxSec, setAdminAutoMoveMaxSec] = useState(20);
+  const [adminAutoCountdown, setAdminAutoCountdown] = useState<number | null>(null);
+  const adminAutoPlayNowRef = useRef<(() => void) | null>(null);
   const openAdminPanel = useCallback(() => setShowAdminPanel(true), []);
   const handleAdminAccessChanged = useCallback(() => setAdminRefreshKey(value => value + 1), []);
+  const handleAdminAutoDelayChange = useCallback((minSec: number, maxSec: number) => {
+    const cleanMin = Math.max(1, Math.min(120, Math.round(minSec)));
+    const cleanMax = Math.max(cleanMin, Math.min(120, Math.round(maxSec)));
+    setAdminAutoMoveMinSec(cleanMin);
+    setAdminAutoMoveMaxSec(cleanMax);
+  }, []);
   const [soundsEnabled, setSoundsEnabledState] = useState(() => {
     try { return localStorage.getItem('evalchess_sounds') !== 'off'; } catch { return true; }
   });
@@ -423,6 +439,8 @@ function AppInner() {
   useEffect(() => {
     if (!isGlobalAdmin) {
       setShowAdminPanel(false);
+      setAdminAutoMove(false);
+      setAdminAutoCountdown(null);
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -844,6 +862,8 @@ function AppInner() {
             color: m.color,
             playerIndex: i,
             evaluation: ev.evalAfterWhite,
+            evalBeforeWhite: ev.evalBeforeWhite,
+            winPctLoss: ev.winPctLoss,
             bestMove: ev.bestMoveBefore,
             bestMoveSan: ev.bestMoveBeforeSan,
             cpLoss: ev.cpLoss,
@@ -864,7 +884,7 @@ function AppInner() {
   }, [effectiveRoom?.roomId, effectiveRoom?.moves, effectiveRoom?.initialFen]);
 
   // -------------------------------------------------------------------------
-  // Live evaluation (advantage bar ONLY — runs off-thread & reuses analyzed move eval!)
+  // Live evaluation (accurate depth-3 advantage bar off-thread!)
   // -------------------------------------------------------------------------
   const displayedFen = useMemo(() => {
     if (!effectiveRoom) return new Chess().fen();
@@ -882,36 +902,11 @@ function AppInner() {
 
   const evalTargetFen = calcPreviewFen || displayedFen;
 
-  // Reuse already-analyzed latest move eval instantly when viewing live position (0 duplicate work!)
-  const reusedLiveEval = useMemo(() => {
-    // Admin hints must describe the current FEN, not the previous ply.
-    if (isGlobalAdmin) return null;
-    if (calcPreviewFen || reviewIndex >= 0 || analyzedMoves.length === 0) return null;
-    const last = analyzedMoves[analyzedMoves.length - 1];
-    if (typeof last.evaluation !== 'number') return null;
-    const mate = Math.abs(last.evaluation) >= 9800
-      ? (last.evaluation >= 0
-        ? Math.max(1, Math.ceil((10000 - Math.abs(last.evaluation)) / 2))
-        : -Math.max(1, Math.ceil((10000 - Math.abs(last.evaluation)) / 2)))
-      : null;
-    return {
-      score: last.evaluation,
-      bestMove: last.bestMove || '',
-      bestMoveSan: last.bestMoveSan || '',
-      depth: 2,
-      mate,
-    };
-  }, [calcPreviewFen, reviewIndex, analyzedMoves, isGlobalAdmin]);
-
   useEffect(() => {
     // Admin live hints have their own current-FEN pipeline below.
     if (isGlobalAdmin) return;
-    if (reusedLiveEval) {
-      setEvalState(reusedLiveEval);
-      return;
-    }
     let cancelled = false;
-    evaluatePositionAsync(evalTargetFen, 2).then(result => {
+    evaluatePositionAsync(evalTargetFen, 3).then(result => {
       if (cancelled) return;
       setEvalState({
         score: result.score,
@@ -924,7 +919,7 @@ function AppInner() {
     return () => {
       cancelled = true;
     };
-  }, [evalTargetFen, reusedLiveEval, isGlobalAdmin]);
+  }, [evalTargetFen, isGlobalAdmin]);
 
   // Automatic admin hints: no button and no stale move while a new FEN is analyzed.
   useEffect(() => {
@@ -935,7 +930,7 @@ function AppInner() {
     let cancelled = false;
     const fen = evalTargetFen;
     setAdminLiveHint(null);
-    evaluatePositionAsync(fen, 2).then(result => {
+    evaluatePositionAsync(fen, 3).then(result => {
       if (cancelled) return;
       setAdminLiveHint({
         fen,
@@ -1152,6 +1147,8 @@ function AppInner() {
           color: m.color,
           playerIndex: i,
           evaluation: ev.evalAfterWhite,
+          evalBeforeWhite: ev.evalBeforeWhite,
+          winPctLoss: ev.winPctLoss,
           bestMove: ev.bestMoveBefore,
           bestMoveSan: ev.bestMoveBeforeSan,
           cpLoss: ev.cpLoss,
@@ -1163,20 +1160,28 @@ function AppInner() {
     }
 
     const playerNameById = new Map(effectiveRoom.players.map(p => [p.id, p.name]));
-    const lossByPlayer: Record<string, number[]> = {};
+    const statsByPlayer: Record<string, { winPctBefore: number; winPctLoss: number }[]> = {};
     for (let i = 0; i < effectiveRoom.moves.length; i++) {
       const m = effectiveRoom.moves[i];
       const rec = finalMoves[i];
-      if (rec?.cpLoss !== null && rec?.cpLoss !== undefined) {
+      if (rec && typeof rec.cpLoss === 'number') {
+        const sign = m.color === 'w' ? 1 : -1;
+        const evalAfter = typeof rec.evaluation === 'number' ? rec.evaluation : 0;
+        const evalBefore = typeof rec.evalBeforeWhite === 'number'
+          ? rec.evalBeforeWhite
+          : evalAfter + sign * rec.cpLoss;
+        const winPctBefore = winProbability(sign * evalBefore);
+        const winPctLoss = typeof rec.winPctLoss === 'number'
+          ? rec.winPctLoss
+          : Math.max(0, winPctBefore - winProbability(sign * evalAfter));
         const pName = playerNameById.get(m.playerId) || (m.color === 'w' ? 'Белые' : 'Чёрные');
-        (lossByPlayer[pName] ||= []).push(rec.cpLoss);
+        (statsByPlayer[pName] ||= []).push({ winPctBefore, winPctLoss });
       }
     }
 
     const accuracy: Record<string, number> = {};
-    for (const [name, losses] of Object.entries(lossByPlayer)) {
-      const avgLoss = losses.reduce((a, b) => a + b, 0) / Math.max(1, losses.length);
-      accuracy[name] = Math.max(0, Math.min(100, Math.round(100 * Math.exp(-0.004 * avgLoss))));
+    for (const [name, entries] of Object.entries(statsByPlayer)) {
+      accuracy[name] = calculateGameAccuracy(entries);
     }
     if (Object.keys(accuracy).length === 0) {
       accuracy[profile.name || 'Вы'] = 100;
@@ -1738,6 +1743,121 @@ function AppInner() {
     !effectiveRoom.result,
   );
 
+  // Admin-only automatic move execution with human-like 10–20s thinking delay (strictly verified global admins!)
+  const handleMoveRef = useRef(handleMove);
+  handleMoveRef.current = handleMove;
+
+  useEffect(() => {
+    adminAutoPlayNowRef.current = null;
+    if (
+      !isGlobalAdmin ||
+      !adminAutoMove ||
+      appMode !== 'play' ||
+      !canMove ||
+      !effectiveRoom ||
+      effectiveRoom.status !== 'playing' ||
+      effectiveRoom.result
+    ) {
+      setAdminAutoCountdown(null);
+      return;
+    }
+
+    let cancelled = false;
+    let executed = false;
+    const targetFen = effectiveRoom.fen;
+    const minSec = Math.max(1, Math.min(120, adminAutoMoveMinSec));
+    const maxSec = Math.max(minSec, Math.min(120, adminAutoMoveMaxSec));
+
+    // Human-like bell-curved thinking time inside [minSec, maxSec] (default 10–20s),
+    // with low-clock protection so the admin does not flag in extreme time trouble.
+    const bell = (Math.random() + Math.random()) / 2;
+    let delaySec = minSec + bell * (maxSec - minSec);
+    const myTimerSec = mySide ? (effectiveRoom.timers[mySide === 'w' ? 0 : 1] ?? 600) : 600;
+    if (myTimerSec > 0 && myTimerSec < minSec + 4) {
+      delaySec = Math.max(1.2, Math.min(delaySec, myTimerSec * 0.35));
+    }
+    const delayMs = Math.round(delaySec * 1000);
+    const deadline = Date.now() + delayMs;
+    setAdminAutoCountdown(Math.max(1, Math.ceil(delayMs / 1000)));
+
+    let readyMove: { from: string; to: string; promotion?: string } | null = null;
+    let wantImmediate = false;
+
+    const executeMove = (mv: { from: string; to: string; promotion?: string }) => {
+      if (cancelled || executed) return;
+      const latest = latestRoomRef.current || latestOfflineRef.current;
+      if (!latest || latest.result || latest.status !== 'playing' || latest.fen !== targetFen) return;
+      executed = true;
+      setAdminAutoCountdown(null);
+      handleMoveRef.current(mv.from, mv.to, mv.promotion);
+    };
+
+    // Compute strong tactical move off-thread in Web Worker while thinking timer runs
+    const movePromise = chooseBotMoveAsync(targetFen, 'master')
+      .then(async (choice) => {
+        if (choice) return { from: choice.from, to: choice.to, promotion: choice.promotion };
+        const fallback = await evaluatePositionAsync(targetFen, 3);
+        if (fallback.bestMove && fallback.bestMove.length >= 4) {
+          return {
+            from: fallback.bestMove.slice(0, 2),
+            to: fallback.bestMove.slice(2, 4),
+            promotion: fallback.bestMove.length > 4 ? fallback.bestMove[4] : undefined,
+          };
+        }
+        return null;
+      })
+      .catch(() => null);
+
+    movePromise.then((mv) => {
+      if (cancelled || !mv) return;
+      readyMove = mv;
+      if (wantImmediate || Date.now() >= deadline) {
+        executeMove(mv);
+      }
+    });
+
+    const playTimer = setTimeout(() => {
+      if (cancelled) return;
+      wantImmediate = true;
+      if (readyMove) {
+        executeMove(readyMove);
+      }
+    }, delayMs);
+
+    const tickInterval = setInterval(() => {
+      if (cancelled || executed) return;
+      const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setAdminAutoCountdown(rem > 0 ? rem : 1);
+    }, 250);
+
+    adminAutoPlayNowRef.current = () => {
+      if (cancelled || executed) return;
+      wantImmediate = true;
+      clearTimeout(playTimer);
+      if (readyMove) executeMove(readyMove);
+    };
+
+    return () => {
+      cancelled = true;
+      adminAutoPlayNowRef.current = null;
+      clearTimeout(playTimer);
+      clearInterval(tickInterval);
+      setAdminAutoCountdown(null);
+    };
+  }, [
+    isGlobalAdmin,
+    adminAutoMove,
+    adminAutoMoveMinSec,
+    adminAutoMoveMaxSec,
+    appMode,
+    canMove,
+    effectiveRoom?.roomId,
+    effectiveRoom?.fen,
+    effectiveRoom?.status,
+    effectiveRoom?.result,
+    mySide,
+  ]);
+
   // Trigger beautiful start-of-game animation whenever a fresh game starts (bot, online join, or rematch)
   const [gameIntroKey, setGameIntroKey] = useState<string | null>(null);
   const introSeqRef = useRef(0);
@@ -1946,6 +2066,11 @@ function AppInner() {
             onAccessChanged={handleAdminAccessChanged}
             autoHintsEnabled={adminAutoHints}
             onAutoHintsChange={setAdminAutoHints}
+            autoMoveEnabled={adminAutoMove}
+            onAutoMoveChange={setAdminAutoMove}
+            autoMoveMinSec={adminAutoMoveMinSec}
+            autoMoveMaxSec={adminAutoMoveMaxSec}
+            onAutoMoveDelayChange={handleAdminAutoDelayChange}
           />
         </Suspense>
       )}
@@ -2298,7 +2423,7 @@ function AppInner() {
                   </div>
                 )}
 
-                {/* Best moves stay hidden from regular players; the verified admin role can opt in. */}
+                {/* Best moves & auto-moves stay strictly hidden from regular players; verified global admin only. */}
                 <EvalSection
                   eval={isGlobalAdmin
                     ? (adminLiveHint?.fen === evalTargetFen ? adminLiveHint.eval : null)
@@ -2306,6 +2431,14 @@ function AppInner() {
                   showBestMove={isGlobalAdmin && adminAutoHints && adminLiveHint?.fen === evalTargetFen}
                   autoHint={isGlobalAdmin && adminAutoHints}
                   isCalcPreview={Boolean(calcPreviewFen)}
+                  adminAutoMove={isGlobalAdmin ? {
+                    enabled: adminAutoMove,
+                    onToggle: setAdminAutoMove,
+                    minSec: adminAutoMoveMinSec,
+                    maxSec: adminAutoMoveMaxSec,
+                    countdownSec: adminAutoCountdown,
+                    onPlayNow: () => adminAutoPlayNowRef.current?.(),
+                  } : undefined}
                 />
 
                 {effectiveRoom?.mode === '2v2' && activeTeamText && (
