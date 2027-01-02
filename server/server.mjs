@@ -5,6 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  normalizeChaosSetup,
+  createChaosRoomState,
+  applyChaosSetup,
+  emptyChaosActive,
+  chaosReady,
+} from '../cloudflare/chaos.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, 'data');
@@ -301,6 +308,8 @@ function getActivePlayer(room) {
 
 function roomStatus(room) {
   if (room.result) return 'finished';
+  // Chaos settings are a consent gate, not a way to start a game early.
+  if (!chaosReady(room)) return 'waiting';
   const hasWhite = room.players.some(p => p.side === 'w');
   const hasBlack = room.players.some(p => p.side === 'b');
   return hasWhite && hasBlack ? 'playing' : 'waiting';
@@ -323,6 +332,7 @@ function serializeRoom(room, recipientId = null) {
     reason: room.reason ?? null,
     botOwnerId: room.botOwnerId,
     botDifficulty: room.botDifficulty ?? null,
+    chaos: room.chaos ?? null,
     createdAt: room.createdAt,
   };
 }
@@ -383,6 +393,54 @@ function getTimeControlSeconds(tc) {
   const match = /^(\d+)\+(\d+)$/.exec(String(tc || '10+5'));
   if (!match) return [600, 0];
   return [Number(match[1]) * 60, Number(match[2])];
+}
+
+function applyChaosAction(room, player, action) {
+  const chaos = room?.chaos;
+  if (!chaos || !player) return false;
+  const now = Date.now();
+
+  if (action === 'accept') {
+    if (!chaos.enabled) return false;
+    if (!Array.isArray(chaos.acceptedBy)) chaos.acceptedBy = [];
+    if (!chaos.acceptedBy.includes(player.id)) chaos.acceptedBy.push(player.id);
+    return true;
+  }
+
+  if (action === 'reset') {
+    const fresh = room.moves.length === 0;
+    room.chaos = {
+      ...chaos,
+      enabled: false,
+      handicap: fresh ? 'none' : chaos.handicap,
+      acceptedBy: [],
+      active: emptyChaosActive(),
+      removedSquare: fresh ? null : chaos.removedSquare,
+    };
+    if (fresh) {
+      room.game = new Chess();
+      const applied = applyChaosSetup(room.game, room.timeControl, { ...room.chaos, enabled: false });
+      room.timers = applied.timers;
+    }
+    return true;
+  }
+
+  // Visual pranks are available only after every human has accepted the mode.
+  if (!chaos.enabled || !chaosReady(room)) return false;
+  const active = { ...emptyChaosActive(), ...chaos.active };
+  switch (action) {
+    case 'flip': active.flipUntil = now + 10_000; break;
+    case 'fog': active.fogUntilMove = room.moves.length + 1; break;
+    case 'invert': active.invertUntilMove = room.moves.length + 1; break;
+    case 'shake':
+      active.shakeUntil = now + 1_200;
+      active.shakeSeq = (active.shakeSeq || 0) + 1;
+      break;
+    case 'sound': active.soundSeq = (active.soundSeq || 0) + 1; break;
+    default: return false;
+  }
+  room.chaos.active = active;
+  return true;
 }
 
 // Server-authoritative clock (only ticks while a game is in progress)
@@ -468,26 +526,30 @@ wss.on('connection', (ws, req) => {
           if (ws.session?.roomId) detachPlayer(ws);
           const mode = msg.mode === '2v2' ? '2v2' : '1v1';
           const timeControl = String(msg.timeControl || '10+5').slice(0, 10);
-          const [initial] = getTimeControlSeconds(timeControl);
+          const chaosSetup = normalizeChaosSetup(msg.chaos);
+          const game = new Chess();
+          const applied = applyChaosSetup(game, timeControl, chaosSetup);
 
           const room = {
             id: crypto.randomBytes(6).toString('hex'),
             code: generateCode(),
             mode,
             timeControl,
-            game: new Chess(),
+            game,
             players: [],
             moves: [],
-            timers: [initial, initial],
+            timers: applied.timers,
             result: null,
             reason: null,
             botOwnerId: null,
             botDifficulty: null,
+            chaos: chaosSetup.enabled ? createChaosRoomState(chaosSetup, '', applied.removedSquare) : null,
             createdAt: Date.now(),
           };
 
           const me = makePlayer(account);
           me.isAdmin = true;
+          if (room.chaos) room.chaos.acceptedBy = [me.id];
           const pref = msg.preferredSide;
           if (pref === 'w' || pref === 'b') {
             me.side = pref;
@@ -575,10 +637,22 @@ wss.on('connection', (ws, req) => {
           break;
         }
 
+        case 'chaos_action': {
+          const session = ws.session;
+          const room = session && rooms.get(session.roomId);
+          const me = room?.players.find(p => p.id === session.playerId);
+          if (!room || !me) break;
+          if (!applyChaosAction(room, me, String(msg.action || ''))) {
+            return send(ws, { type: 'error', message: 'Сначала подтвердите условия Chaos Mode' });
+          }
+          broadcastState(room, 'room_state');
+          break;
+        }
+
         case 'make_move': {
           const session = ws.session;
           const room = session && rooms.get(session.roomId);
-          if (!room || room.result) break;
+          if (!room || room.result || roomStatus(room) !== 'playing') break;
           const active = getActivePlayer(room);
           if (!active) break;
           const me = room.players.find(p => p.id === session.playerId);
@@ -615,6 +689,10 @@ wss.on('connection', (ws, req) => {
             promotion: move.promotion,
           };
           room.moves.push(record);
+          if (room.chaos?.active) {
+            if (room.chaos.active.fogUntilMove != null && room.chaos.active.fogUntilMove <= room.moves.length) room.chaos.active.fogUntilMove = null;
+            if (room.chaos.active.invertUntilMove != null && room.chaos.active.invertUntilMove <= room.moves.length) room.chaos.active.invertUntilMove = null;
+          }
 
           // Apply time-control increment to the side that just moved
           const [, increment] = getTimeControlSeconds(room.timeControl);
@@ -833,10 +911,15 @@ wss.on('connection', (ws, req) => {
           const session = ws.session;
           const room = session && rooms.get(session.roomId);
           if (!room) break;
-          const [initial] = getTimeControlSeconds(room.timeControl);
           room.game = new Chess();
+          const chaosSetup = room.chaos?.enabled ? room.chaos : normalizeChaosSetup(null);
+          const applied = applyChaosSetup(room.game, room.timeControl, chaosSetup);
           room.moves = [];
-          room.timers = [initial, initial];
+          room.timers = applied.timers;
+          if (room.chaos) {
+            room.chaos.active = emptyChaosActive();
+            room.chaos.removedSquare = applied.removedSquare;
+          }
           room.result = null;
           room.reason = null;
           room.drawOfferFrom = null;

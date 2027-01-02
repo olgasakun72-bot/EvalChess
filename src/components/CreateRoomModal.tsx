@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { BOT_DIFFICULTY_LIST, BOT_PRESETS } from '../lib/elo';
 import SvgIcon from './SvgIcon';
 import type { IconName } from '../lib/icons';
-import type { BotDifficulty, GameMode, SidePreference } from '../lib/types';
+import type { BotDifficulty, GameMode, PieceType, SidePreference } from '../lib/types';
+import { DEFAULT_CHAOS_SETUP, type ChaosHandicap, type ChaosSetup } from '../lib/chaos';
 
 interface CreateRoomModalProps {
   onClose: () => void;
@@ -12,6 +13,7 @@ interface CreateRoomModalProps {
     nickname: string,
     preferredSide: SidePreference,
     vsBot?: BotDifficulty,
+    chaos?: ChaosSetup,
   ) => void;
   profileName: string;
   defaultSide?: SidePreference;
@@ -37,6 +39,8 @@ export default function CreateRoomModal({
   const [timeControl, setTimeControl] = useState('10+5');
   const [nickname, setNickname] = useState(profileName);
   const [preferredSide, setPreferredSide] = useState<SidePreference>(defaultSide);
+  const [chaos, setChaos] = useState<ChaosSetup>({ ...DEFAULT_CHAOS_SETUP });
+  const updateChaos = (patch: Partial<ChaosSetup>) => setChaos(prev => ({ ...prev, ...patch }));
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -131,6 +135,93 @@ export default function CreateRoomModal({
             ))}
           </div>
 
+          {opponent === 'friend' && (
+            <div className="chaos-setup">
+              <label className="chaos-setup__toggle">
+                <input
+                  type="checkbox"
+                  checked={chaos.enabled}
+                  onChange={event => updateChaos({ enabled: event.target.checked })}
+                />
+                <span>
+                  <strong>Шахматный хаос (Chaos Mode)</strong>
+                  <small>Фановый режим для приватной дружеской комнаты</small>
+                </span>
+              </label>
+
+              {chaos.enabled && (
+                <div className="chaos-setup__fields">
+                  <label>Фора по обоюдному согласию</label>
+                  <select
+                    value={chaos.handicap}
+                    onChange={event => updateChaos({ handicap: event.target.value as ChaosHandicap })}
+                  >
+                    <option value="none">Без форы</option>
+                    <option value="time">Разное стартовое время</option>
+                    <option value="piece">Убрать одну фигуру</option>
+                  </select>
+
+                  {chaos.handicap === 'time' && (
+                    <div className="chaos-setup__minutes">
+                      <label>
+                        Белые, минут
+                        <input
+                          type="number"
+                          min={1}
+                          max={180}
+                          value={chaos.whiteMinutes}
+                          onChange={event => updateChaos({ whiteMinutes: Number(event.target.value) })}
+                        />
+                      </label>
+                      <label>
+                        Чёрные, минут
+                        <input
+                          type="number"
+                          min={1}
+                          max={180}
+                          value={chaos.blackMinutes}
+                          onChange={event => updateChaos({ blackMinutes: Number(event.target.value) })}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {chaos.handicap === 'piece' && (
+                    <div className="chaos-setup__piece">
+                      <label>
+                        Цвет
+                        <select
+                          value={chaos.removedColor}
+                          onChange={event => updateChaos({ removedColor: event.target.value as 'w' | 'b' })}
+                        >
+                          <option value="w">Белые</option>
+                          <option value="b">Чёрные</option>
+                        </select>
+                      </label>
+                      <label>
+                        Фигура
+                        <select
+                          value={chaos.removedType}
+                          onChange={event => updateChaos({ removedType: event.target.value as PieceType })}
+                        >
+                          <option value="q">Ферзь</option>
+                          <option value="r">Ладья</option>
+                          <option value="b">Слон</option>
+                          <option value="n">Конь</option>
+                          <option value="p">Пешка</option>
+                        </select>
+                      </label>
+                    </div>
+                  )}
+                  <p className="modal__hint">
+                    Условия видны обоим игрокам. Партия начнётся после подтверждения обоих;
+                    короля убрать нельзя.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
           <label>Контроль времени</label>
           <select value={timeControl} onChange={e => setTimeControl(e.target.value)}>
             <option value="5+0">5+0 (Блиц)</option>
@@ -158,6 +249,7 @@ export default function CreateRoomModal({
                 nickname.trim() || profileName,
                 preferredSide,
                 mode === '1v1' && opponent === 'bot' ? botDifficulty : undefined,
+                opponent === 'friend' ? chaos : undefined,
               )
             }
           >

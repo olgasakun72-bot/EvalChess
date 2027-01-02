@@ -21,7 +21,7 @@ interface AdminPanelProps {
   onAutoHintsChange: (enabled: boolean) => void;
 }
 
-type AdminTab = 'trolling' | 'openings' | 'access';
+type AdminTab = 'analysis' | 'openings' | 'access';
 
 const START_FEN = new Chess().fen();
 
@@ -69,7 +69,7 @@ function fenAfterLine(moves: string[]): string {
 
 export default function AdminPanel({ currentFen, onClose, onAccessChanged, autoHintsEnabled, onAutoHintsChange }: AdminPanelProps) {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
-  const [tab, setTab] = useState<AdminTab>('trolling');
+  const [tab, setTab] = useState<AdminTab>('analysis');
   const [fen, setFen] = useState(currentFen);
   const [depth, setDepth] = useState(2);
   const [result, setResult] = useState<EvalResult | null>(null);
@@ -222,7 +222,7 @@ export default function AdminPanel({ currentFen, onClose, onAccessChanged, autoH
 
   function openPosition(nextFen: string) {
     setFen(nextFen);
-    setTab('trolling');
+    setTab('analysis');
   }
 
   return (
@@ -254,13 +254,13 @@ export default function AdminPanel({ currentFen, onClose, onAccessChanged, autoH
         ) : (
           <>
             <div className="admin-panel__tabs" role="tablist" aria-label="Разделы админ-панели">
-              <button type="button" role="tab" aria-selected={tab === 'trolling'} className={tab === 'trolling' ? 'is-active' : ''} onClick={() => setTab('trolling')}>ТРОЛЛИНГ</button>
+              <button type="button" role="tab" aria-selected={tab === 'analysis'} className={tab === 'analysis' ? 'is-active' : ''} onClick={() => setTab('analysis')}>Анализ</button>
               <button type="button" role="tab" aria-selected={tab === 'openings'} className={tab === 'openings' ? 'is-active' : ''} onClick={() => setTab('openings')}>Дебюты</button>
               <button type="button" role="tab" aria-selected={tab === 'access'} className={tab === 'access' ? 'is-active' : ''} onClick={() => setTab('access')}>Доступ</button>
             </div>
 
             <div className="modal__body admin-panel__body">
-              {tab === 'trolling' && (
+              {tab === 'analysis' && (
                 <section className="admin-section">
                   <div className="admin-section__heading">
                     <h4>Лучшие ходы</h4>

@@ -8,6 +8,7 @@ import EvalSection from './components/EvalSection';
 import ChatPanel from './components/ChatPanel';
 import GameArchive from './components/GameArchive';
 import CreateRoomModal from './components/CreateRoomModal';
+import ChaosModePanel from './components/ChaosModePanel';
 import SettingsModal from './components/SettingsModal';
 import VisitorCounter from './components/VisitorCounter';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -19,11 +20,19 @@ import SvgIcon from './components/SvgIcon';
 import OpeningIndicator from './components/OpeningIndicator';
 import { usernameFromUser } from './lib/auth-profile';
 import {
-  playMove, playCapture, playCastle, playCheck, playGameOver, playClick,
+  playMove, playCapture, playCastle, playCheck, playGameOver, playClick, playChaos,
   setSoundsEnabled,
 } from './lib/sounds';
 import { chooseBotMoveAsync, evaluatePositionAsync, evaluatePositionWithBestMove } from './lib/stockfish';
 import { capturedSetsFromServerMoves, materialAdvantage } from './lib/game';
+import {
+  applyChaosSetup,
+  applyLocalChaosAction,
+  createChaosRoomState,
+  normalizeChaosSetup,
+  type ChaosAction,
+  type ChaosSetup,
+} from './lib/chaos';
 import { evaluatePlayedMove, evaluatePlayedMoveAsync } from './lib/evaluation';
 import {
   BOT_DIFFICULTY_LIST,
@@ -137,12 +146,6 @@ function loadLocalProfile(): { name: string; color: string } {
   } catch { return { name: '', color: '#4F46E5' }; }
 }
 
-function timersFromControl(timeControl: string): [number, number] {
-  const m = /^(\d+)/.exec(timeControl);
-  const seconds = (m ? Number(m[1]) : 10) * 60;
-  return [seconds, seconds];
-}
-
 function resolveSide(pref: SidePreference): PieceColor {
   if (pref === 'w' || pref === 'b') return pref;
   return Math.random() < 0.5 ? 'w' : 'b';
@@ -212,8 +215,8 @@ function createOfflineRoom(
   preferredSide: SidePreference = 'random',
   elo: number = DEFAULT_ELO,
   vsBot?: BotDifficulty,
+  chaosSetup?: ChaosSetup,
 ): RoomState {
-  const [w, b] = timersFromControl(timeControl);
   const mySide = resolveSide(preferredSide);
   const me: Player = {
     id: 'local-me',
@@ -246,17 +249,24 @@ function createOfflineRoom(
     });
   }
   const whitePlayer = players.find(p => p.side === 'w');
+  const initialGame = new Chess();
+  const normalizedChaos = normalizeChaosSetup(chaosSetup);
+  const applied = applyChaosSetup(initialGame, timeControl, normalizedChaos);
+  const chaos = normalizedChaos.enabled
+    ? createChaosRoomState(normalizedChaos, me.id, applied.removedSquare)
+    : null;
   return {
     roomId: `local-${Date.now()}`,
     code: 'ЛОКАЛЬНО',
     mode,
     timeControl,
-    fen: new Chess().fen(),
+    fen: applied.fen,
     moves: [],
     players,
     activePlayerId: whitePlayer?.id || null,
     myPlayerId: me.id,
-    timers: [w, b],
+    timers: applied.timers,
+    chaos,
     status: players.length >= 2 ? 'playing' : 'waiting',
     result: null,
     reason: null,
@@ -363,6 +373,8 @@ function AppInner() {
   const [rightTab, setRightTab] = useState<'moves' | 'chat'>('moves');
   const [reviewIndex, setReviewIndex] = useState(-1);
   const [boardFlipped, setBoardFlipped] = useState(false);
+  const [chaosNow, setChaosNow] = useState(() => Date.now());
+  const [chaosFlipExit, setChaosFlipExit] = useState(false);
   const [archives, setArchives] = useState<ArchivedGame[]>(loadArchives);
   const [replayGame, setReplayGame] = useState<ArchivedGame | null>(null);
   const [nicknameInput, setNicknameInput] = useState(() => loadLocalProfile().name);
@@ -379,6 +391,9 @@ function AppInner() {
   const moveAnalysisCacheRef = useRef<Map<string, MoveRecord>>(new Map());
   const latestRoomRef = useRef<RoomState | null>(null);
   const latestOfflineRef = useRef<RoomState | null>(null);
+  const previousChaosFlipRef = useRef(false);
+  const chaosSoundRoomRef = useRef<string | null>(null);
+  const chaosSoundSeqRef = useRef(0);
   const createDefaultsRef = useRef<{ mode: GameMode; timeControl: string; preferredSide: SidePreference }>({
     mode: '1v1',
     timeControl: '10+5',
@@ -410,6 +425,65 @@ function AppInner() {
   const myPlayer = effectiveRoom?.players.find(p => p.id === effectiveRoom.myPlayerId) || null;
   const mySide = myPlayer?.side ?? null;
   const isAdmin = Boolean(myPlayer?.isAdmin);
+  const chaos = effectiveRoom?.chaos || null;
+  const chaosFlipActive = Boolean(
+    chaos?.enabled && chaos.active?.flipUntil && chaosNow < chaos.active.flipUntil,
+  );
+  const chaosFogActive = Boolean(
+    chaos?.enabled && chaos.active?.fogUntilMove != null &&
+    (effectiveRoom?.moves.length || 0) < chaos.active.fogUntilMove,
+  );
+  const chaosInvertActive = Boolean(
+    chaos?.enabled && chaos.active?.invertUntilMove != null &&
+    (effectiveRoom?.moves.length || 0) < chaos.active.invertUntilMove,
+  );
+  const chaosSoundSeq = chaos?.active?.soundSeq || 0;
+
+  useEffect(() => {
+    if (!chaos?.enabled || (!chaos.active?.flipUntil && !chaos.active?.shakeUntil)) return;
+    const update = () => setChaosNow(Date.now());
+    update();
+    const interval = setInterval(update, 250);
+    return () => clearInterval(interval);
+  }, [chaos?.enabled, chaos?.active?.flipUntil, chaos?.active?.shakeUntil, effectiveRoom?.roomId]);
+
+  useEffect(() => {
+    if (chaosFlipActive) {
+      previousChaosFlipRef.current = true;
+      setChaosFlipExit(false);
+      return;
+    }
+    if (!previousChaosFlipRef.current) return;
+    previousChaosFlipRef.current = false;
+    setChaosFlipExit(true);
+    const timer = setTimeout(() => setChaosFlipExit(false), 450);
+    return () => clearTimeout(timer);
+  }, [chaosFlipActive]);
+
+  useEffect(() => {
+    const roomId = effectiveRoom?.roomId || 'none';
+    if (chaosSoundRoomRef.current !== roomId) {
+      chaosSoundRoomRef.current = roomId;
+      chaosSoundSeqRef.current = chaosSoundSeq;
+      return;
+    }
+    if (chaosSoundSeq !== chaosSoundSeqRef.current) {
+      chaosSoundSeqRef.current = chaosSoundSeq;
+      if (chaosSoundSeq > 0) playChaos();
+    }
+  }, [effectiveRoom?.roomId, chaosSoundSeq]);
+
+  const handleChaosAction = useCallback((action: ChaosAction) => {
+    if (room && isWsConnected()) {
+      sendWs({ type: 'chaos_action', action });
+      return;
+    }
+    if (offlineRoom) {
+      setOfflineRoom(prev => prev
+        ? applyLocalChaosAction(prev, action, prev.myPlayerId || 'local-me')
+        : prev);
+    }
+  }, [room, offlineRoom]);
 
   // -------------------------------------------------------------------------
   // WebSocket connection & message handling
@@ -1040,7 +1114,9 @@ function AppInner() {
     nickname?: string,
     preferredSide: SidePreference = prefs.defaultSide,
     vsBot?: BotDifficulty,
+    chaosSetup?: ChaosSetup,
   ) => {
+    const effectiveChaos = vsBot ? undefined : chaosSetup;
     createDefaultsRef.current = { mode, timeControl, preferredSide };
     manualLeaveRef.current = false;
     setShowCreateModal(false);
@@ -1069,7 +1145,7 @@ function AppInner() {
       roomIdRef.current = null;
       setRoom(null);
       setOfflineRoom(null);
-      sendWs({ type: 'create_room', mode, timeControl, preferredSide });
+      sendWs({ type: 'create_room', mode, timeControl, preferredSide, chaos: effectiveChaos });
     } else {
       const local = createOfflineRoom(
         { ...profile, name: roomName },
@@ -1078,6 +1154,7 @@ function AppInner() {
         preferredSide,
         eloRecord.elo,
         mode === '1v1' ? vsBot : undefined,
+        effectiveChaos,
       );
       roomIdRef.current = null;
       setRoom(null);
@@ -1188,6 +1265,7 @@ function AppInner() {
         nextSide,
         eloRecord.elo,
         bot ? (bot.botDifficulty || offlineRoom.botDifficulty || prefs.botDifficulty) : undefined,
+        offlineRoom.chaos || undefined,
       );
       setOfflineRoom(next);
       notify('Реванш начался — стороны поменялись!');
@@ -1509,7 +1587,10 @@ function AppInner() {
 
   const activePlayer = activePlayerOf(effectiveRoom);
   const playerColor: PieceColor = mySide || 'w';
-  const boardOrientation: PieceColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
+  const manualBoardOrientation: PieceColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
+  const boardOrientation: PieceColor = chaosFlipActive
+    ? (manualBoardOrientation === 'w' ? 'b' : 'w')
+    : manualBoardOrientation;
   const bottomSide: PieceColor = playerColor;
   const topSide: PieceColor = playerColor === 'w' ? 'b' : 'w';
   const is2v2 = effectiveRoom?.mode === '2v2';
@@ -1649,6 +1730,11 @@ function AppInner() {
             {effectiveRoom?.mode === '2v2' ? '2 на 2' : '1 на 1'}
           </div>
           <div className="top-bar__control">{effectiveRoom?.timeControl || '10+5'}</div>
+          {effectiveRoom?.chaos?.enabled && (
+            <div className="top-bar__mode top-bar__mode--chaos" title="Приватный фановый режим с видимыми модификаторами">
+              Chaos Mode
+            </div>
+          )}
           <div className="top-bar__elo" title={`Сыграно партий: ${eloRecord.games}`}>
             ELO {eloRecord.elo}
           </div>
@@ -1820,6 +1906,12 @@ function AppInner() {
                   introKey={gameIntroKey}
                   introBanner={introBanner}
                   gameEndFx={gameEndFx}
+                  chaosFlip={chaosFlipActive}
+                  chaosFlipExit={chaosFlipExit}
+                  fogOfWar={chaosFogActive && reviewIndex === -1}
+                  fogColor={mySide || undefined}
+                  invertSquares={chaosInvertActive && reviewIndex === -1}
+                  shakeSeq={chaos?.active?.shakeSeq || 0}
                 />
 
                 {premove && (
@@ -1997,6 +2089,14 @@ function AppInner() {
                     {isOnline ? effectiveRoom?.code : 'Локальная'}
                   </div>
                 </div>
+
+                {effectiveRoom && (
+                  <ChaosModePanel
+                    room={effectiveRoom}
+                    now={chaosNow}
+                    onAction={handleChaosAction}
+                  />
+                )}
 
                 <OpeningIndicator game={openingGame} />
 

@@ -1,3 +1,5 @@
+import type { ChaosRoomState } from './chaos';
+
 export type PieceColor = 'w' | 'b';
 export type SidePreference = 'random' | PieceColor;
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
@@ -54,6 +56,8 @@ export interface RoomState {
   reason?: string | null;
   botOwnerId?: string | null;
   botDifficulty?: BotDifficulty;
+  /** Optional consensual fun-mode state for a private room. */
+  chaos?: ChaosRoomState | null;
   createdAt: number;
 }
 

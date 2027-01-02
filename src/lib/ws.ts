@@ -1,4 +1,5 @@
 import type { BotDifficulty, GameMode, RoomState, ServerMove, PieceColor, SidePreference, TacticMove } from './types';
+import type { ChaosAction, ChaosSetup } from './chaos';
 
 // Purge any legacy saved custom server URL so all clients always use the built-in cloud server
 try { localStorage.removeItem('evalchess_ws_url'); } catch { /* */ }
@@ -14,7 +15,8 @@ export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 export type WsMessage =
   | { type: 'update_profile'; name: string }
-  | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference }
+  | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference; chaos?: ChaosSetup }
+  | { type: 'chaos_action'; action: ChaosAction }
   | { type: 'join_room'; roomId: string; playerId?: string }
   | { type: 'sync_room' }
   | { type: 'ping' }

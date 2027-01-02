@@ -64,3 +64,10 @@ export function playGameOver(win: boolean) {
 export function playClick() {
   play(1000, 0.04, 'sine', 0.05);
 }
+
+/** Short, clearly optional fun-mode sound; never used for game feedback. */
+export function playChaos() {
+  play(440, 0.09, 'square', 0.07);
+  play(660, 0.09, 'square', 0.06, 0.1);
+  play(880, 0.14, 'triangle', 0.07, 0.2);
+}
