@@ -5,6 +5,7 @@ import SvgIcon from './SvgIcon';
 import { evaluatePositionWithBestMove } from '../lib/stockfish';
 import { calculateCpLoss, classifyMove, getBadgeColor, getBadgeLabel } from '../lib/evaluation';
 import type { MoveClassification } from '../lib/types';
+import { playMove, playCapture } from '../lib/sounds';
 
 interface TrainerProps {
   onClose: () => void;
@@ -38,6 +39,8 @@ export default function Trainer({ onClose }: TrainerProps) {
       return;
     }
     if (!move) return;
+    if (move.captured) playCapture();
+    else playMove();
 
     const evalAfter = evaluatePositionWithBestMove(gameCopy.fen()).score;
     const sign = move.color === 'w' ? 1 : -1;

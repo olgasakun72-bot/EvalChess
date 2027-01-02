@@ -1,3 +1,5 @@
+import type { ChaosRoomState } from './chaos';
+
 export type PieceColor = 'w' | 'b';
 export type SidePreference = 'random' | PieceColor;
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
@@ -43,6 +45,8 @@ export interface RoomState {
   code: string;
   mode: GameMode;
   timeControl: string;
+  /** Initial position, including an agreed handicap; optional for legacy rooms. */
+  initialFen?: string;
   fen: string;
   moves: ServerMove[];
   players: Player[];
@@ -54,6 +58,8 @@ export interface RoomState {
   reason?: string | null;
   botOwnerId?: string | null;
   botDifficulty?: BotDifficulty;
+  /** Optional consensual fun-mode state for a private room. */
+  chaos?: ChaosRoomState | null;
   createdAt: number;
 }
 
@@ -63,6 +69,14 @@ export interface ServerMove {
   to: string;
   color: PieceColor;
   playerId: string;
+  captured?: string;
+  promotion?: string;
+}
+
+export interface Premove {
+  from: string;
+  to: string;
+  promotion?: string;
 }
 
 export interface MoveRecord {
@@ -121,6 +135,8 @@ export interface ArchivedGame {
   players: string[];
   result: 'win' | 'loss' | 'draw';
   pgn: string;
+  /** Initial FEN for handicap games; legacy archives default to the standard start. */
+  initialFen?: string;
   moves: MoveRecord[];
   accuracy: Record<string, number>;
   eloDelta?: number;

@@ -41,11 +41,11 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
   // only running engine evaluation for any un-analyzed moves (e.g. legacy PGN-only archives).
   const { steps, initialEval } = useMemo(() => {
     const list: AnalyzedStep[] = [];
-    const startChess = new Chess();
+    const startChess = new Chess(game.initialFen || undefined);
     const initEv = evaluatePositionWithBestMove(startChess.fen(), 2);
 
     try {
-      const chess = new Chess();
+      const chess = new Chess(game.initialFen || undefined);
       const rawMoves: {
         from: string;
         to: string;
@@ -59,7 +59,7 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
           rawMoves.push({ from: m.from, to: m.to, san: m.san, cached: m });
         }
       } else if (game.pgn) {
-        const tmp = new Chess();
+        const tmp = new Chess(game.initialFen || undefined);
         for (const token of game.pgn.split(/\s+/)) {
           if (!token || /^\d+\.$/.test(token) || token === '...') continue;
           let mv;
@@ -144,8 +144,8 @@ export default function ReplayModal({ game, onClose }: ReplayModalProps) {
   const nextStep = ply < steps.length ? steps[ply] : null;
 
   const boardGame = useMemo(
-    () => (currentStep ? new Chess(currentStep.fenAfter) : new Chess()),
-    [currentStep],
+    () => (currentStep ? new Chess(currentStep.fenAfter) : new Chess(game.initialFen || undefined)),
+    [currentStep, game.initialFen],
   );
 
   // Best move for the CURRENT displayed position (strictly legal — ONLY in History!)

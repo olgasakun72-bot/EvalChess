@@ -10,6 +10,7 @@ import { Chess, type Square as ChessJsSquare } from 'chess.js';
 import PieceSvg from './PieceSvg';
 import SvgIcon from './SvgIcon';
 import { getBadgeColor, getBadgeIconUrl, getBadgeLabel } from '../lib/evaluation';
+import { fogVisibleSquares } from '../lib/chaos';
 import type {
   Arrow,
   MoveClassification,
@@ -42,8 +43,10 @@ interface ChessBoardProps {
   arrows?: Arrow[];
   onArrowDraw?: (from: string, to: string, color?: string, shape?: 'straight' | 'knight') => void;
   onClearArrows?: () => void;
-  /** Which color is at the bottom of the board */
+  /** Local player's color, used for arrow ownership and interaction hints. */
   playerColor?: 'w' | 'b';
+  /** Color at the bottom of the board; defaults to playerColor. */
+  orientation?: PieceColor;
   lastMove?: { from: string; to: string } | null;
   moveBadge?: { sq: string; classification: MoveClassification } | null;
   coordinates?: boolean;
@@ -71,6 +74,13 @@ interface ChessBoardProps {
   introBanner?: BoardIntroBanner | null;
   /** Triggers dramatic on-board victory / checkmate / draw finale animation */
   gameEndFx?: BoardGameEndFx | null;
+  /** Temporary, consensual Chaos Mode visual modifiers. */
+  chaosFlip?: boolean;
+  chaosFlipExit?: boolean;
+  fogOfWar?: boolean;
+  fogColor?: PieceColor;
+  invertSquares?: boolean;
+  shakeSeq?: number;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -416,6 +426,7 @@ export default function ChessBoard({
   onArrowDraw,
   onClearArrows,
   playerColor = 'w',
+  orientation,
   lastMove,
   moveBadge,
   coordinates = true,
@@ -429,6 +440,12 @@ export default function ChessBoard({
   introKey = null,
   introBanner = null,
   gameEndFx = null,
+  chaosFlip = false,
+  chaosFlipExit = false,
+  fogOfWar = false,
+  fogColor,
+  invertSquares = false,
+  shakeSeq = 0,
 }: ChessBoardProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [legalMoves, setLegalMoves] = useState<string[]>([]);
@@ -442,6 +459,17 @@ export default function ChessBoard({
     isTouch?: boolean;
   } | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
+  const [chaosShakePulse, setChaosShakePulse] = useState(false);
+
+  useEffect(() => {
+    if (!shakeSeq) {
+      setChaosShakePulse(false);
+      return;
+    }
+    setChaosShakePulse(true);
+    const timer = setTimeout(() => setChaosShakePulse(false), 1_200);
+    return () => clearTimeout(timer);
+  }, [shakeSeq]);
 
   // ---- Hold-RMB Smart Piece Trajectory Arrow Planner ----
   const [rmbPlan, setRmbPlan] = useState<RmbPlanState | null>(null);
@@ -502,7 +530,8 @@ export default function ChessBoard({
   const animSeqRef = useRef(0);
   const wasBroadcastingTacticRef = useRef(false);
 
-  const flipped = playerColor === 'b';
+  const boardSide = orientation ?? playerColor;
+  const flipped = boardSide === 'b';
   const liveFen = game.fen();
   const isCalcMode = allowCalcMode && ctrlHeld;
   const isRemoteTacticMode = Boolean(!isCalcMode && remoteTactic && remoteTactic.fen && remoteTactic.moves.length > 0);
@@ -519,6 +548,10 @@ export default function ChessBoard({
   }, [isCalcMode, calcFen, isRemoteTacticMode, remoteTactic?.fen, game]);
 
   const currentFen = displayGame.fen();
+  const fogVisible = useMemo(
+    () => fogOfWar ? fogVisibleSquares(displayGame, fogColor || displayGame.turn()) : null,
+    [fogOfWar, fogColor, displayGame, currentFen],
+  );
   const effectiveLastMove = isCalcMode && calcLastMove
     ? calcLastMove
     : isRemoteTacticMode && remoteTactic?.lastMove
@@ -614,6 +647,8 @@ export default function ChessBoard({
   const board = displayGame.board();
   const turn = displayGame.turn();
   const inCheck = displayGame.inCheck();
+  const interactionGame = displayGame;
+  const interactionTurn: PieceColor = turn;
 
   let kingSquare: string | null = null;
   let whiteKingSq: string | null = null;
@@ -653,11 +688,11 @@ export default function ChessBoard({
     return flipped ? { row: 7 - row, col: 7 - col } : { row, col };
   }, [flipped]);
 
-  const getLegalMovesFrom = useCallback((sq: string, g: Chess = displayGame): string[] => {
+  const getLegalMovesFrom = useCallback((sq: string, g: Chess = interactionGame): string[] => {
     try {
       return g.moves({ square: sq as ChessJsSquare, verbose: true }).map(m => m.to);
     } catch { return []; }
-  }, [displayGame]);
+  }, [interactionGame]);
 
   const getSquareFromClient = useCallback((clientX: number, clientY: number): string | null => {
     if (!boardRef.current) return null;
@@ -878,6 +913,10 @@ export default function ChessBoard({
     if (!wantCalc && disabled) return;
 
     const sq = coordToSq(row, col);
+    if (fogVisible && !fogVisible.has(sq)) {
+      clearSelection();
+      return;
+    }
     const piece = board[row][col];
 
     if (selected) {
@@ -886,17 +925,17 @@ export default function ChessBoard({
       } else if (legalMoves.includes(sq)) {
         attemptMove(selected, sq, false, wantCalc);
         clearSelection();
-      } else if (piece && piece.color === turn) {
+      } else if (piece && piece.color === interactionTurn) {
         setSelected(sq);
         setLegalMoves(getLegalMovesFrom(sq));
       } else {
         clearSelection();
       }
-    } else if (piece && piece.color === turn) {
+    } else if (piece && piece.color === interactionTurn) {
       setSelected(sq);
       setLegalMoves(getLegalMovesFrom(sq));
     }
-  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, selected, legalMoves, turn, board, attemptMove, clearSelection, getLegalMovesFrom]);
+  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, selected, legalMoves, interactionTurn, board, attemptMove, clearSelection, getLegalMovesFrom, fogVisible]);
 
   const handleMouseDown = useCallback((e: React.MouseEvent, row: number, col: number) => {
     if (pendingPromotion) return;
@@ -906,6 +945,7 @@ export default function ChessBoard({
       e.preventDefault();
       if (!onArrowDraw) return;
       const sq = coordToSq(row, col);
+      if (fogVisible && !fogVisible.has(sq)) return;
       const piece = board[row][col];
       if (piece) {
         const isOwn = piece.color === playerColor;
@@ -941,10 +981,11 @@ export default function ChessBoard({
     if (!wantCalc && disabled) return;
 
     const piece = board[row][col];
-    if (!piece || piece.color !== turn) return;
+    if (!piece || piece.color !== interactionTurn) return;
     const sq = coordToSq(row, col);
+    if (fogVisible && !fogVisible.has(sq)) return;
     setDragPiece({ sq, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false, isTouch: false });
-  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, board, turn, onArrowDraw, playerColor, displayGame]);
+  }, [allowCalcMode, ctrlHeld, disabled, pendingPromotion, board, interactionTurn, onArrowDraw, playerColor, displayGame, fogVisible]);
 
   // Keep latest state in refs so window mouse/touch listeners attach ONCE per gesture (zero lost mouseup drops!)
   const rmbPlanRef = useRef(rmbPlan);
@@ -998,12 +1039,13 @@ export default function ChessBoard({
   const handleTouchStart = useCallback((e: React.TouchEvent, row: number, col: number) => {
     if (disabled || pendingPromotion || e.touches.length !== 1) return;
     const sq = coordToSq(row, col);
+    if (fogVisible && !fogVisible.has(sq)) return;
     if (selected && legalMoves.includes(sq)) return;
     const piece = board[row][col];
-    if (!piece || piece.color !== turn) return;
+    if (!piece || piece.color !== interactionTurn) return;
     const t = e.touches[0];
     setDragPiece({ sq, startX: t.clientX, startY: t.clientY, x: t.clientX, y: t.clientY, active: false, isTouch: true });
-  }, [disabled, pendingPromotion, selected, legalMoves, board, turn]);
+  }, [disabled, pendingPromotion, selected, legalMoves, board, interactionTurn, fogVisible]);
 
   // Ref-backed LMB / Touch drag listeners: attached ONCE on mousedown/touchstart (100% immediate move registration!)
   const dragPieceRef = useRef(dragPiece);
@@ -1130,14 +1172,21 @@ export default function ChessBoard({
         isCalcMode ? 'board-wrapper--calc' : '',
         isRemoteTacticMode ? 'board-wrapper--teammate-tactic' : '',
         introActive ? 'board-wrapper--intro' : '',
+        chaosFlip ? 'board-wrapper--chaos-flip' : '',
+        chaosFlipExit ? 'board-wrapper--chaos-flip-exit' : '',
+        fogOfWar ? 'board-wrapper--fog-of-war' : '',
+        invertSquares ? 'board-wrapper--chaos-invert' : '',
+        chaosShakePulse ? 'board-wrapper--chaos-shake' : '',
         gameEndFx && animations ? `board-wrapper--end-${gameEndFx.outcome}` : '',
       ].filter(Boolean).join(' ')}
       onContextMenu={e => e.preventDefault()}
     >
+      {fogOfWar && <div className="chaos-board-badge">Туман войны · свои фигуры и возможные клетки</div>}
       <div className="chess-board" ref={boardRef}>
         {rows.map((row, vRow) => cols.map((col, vCol) => {
           const sq = coordToSq(row, col);
           const piece = board[row][col];
+          const fogHidden = Boolean(fogVisible && !fogVisible.has(sq));
           const light = (row + col) % 2 === 0;
           const isSelected = selected === sq;
           const isLegal = legalMoves.includes(sq);
@@ -1161,6 +1210,7 @@ export default function ChessBoard({
           const isDrawKing = isDrawEnd && (sq === whiteKingSq || sq === blackKingSq);
 
           let className = `square ${light ? 'square--light' : 'square--dark'}`;
+          if (fogHidden) className += ' square--fog-hidden';
           if (isSelected) className += ' square--selected';
           if (isLegal && !isCapture) className += ' square--legal';
           if (isLegal && isCapture) className += ' square--legal-capture';
@@ -1191,22 +1241,23 @@ export default function ChessBoard({
           const isCaptureHere = captureFx && captureFx.sq === sq;
           // Staggered royal wave from center files outward for dramatic entrance
           const centerDist = Math.abs(vCol - 3.5);
-          const rankOrder = piece?.color === playerColor ? (7 - vRow) : vRow;
+          const rankOrder = piece?.color === boardSide ? (7 - vRow) : vRow;
           const introDelayMs = Math.round(rankOrder * 55 + centerDist * 36);
-          const introDirClass = piece?.color === playerColor
+          const introDirClass = piece?.color === boardSide
             ? 'square__piece-wrap--intro-bottom'
             : 'square__piece-wrap--intro-top';
 
           return (
             <div
               key={sq}
+              data-square={sq}
               className={className}
               onClick={(e) => handleSquareClick(e, row, col)}
               onContextMenu={(e) => e.preventDefault()}
               onMouseDown={(e) => handleMouseDown(e, row, col)}
               onTouchStart={(e) => handleTouchStart(e, row, col)}
             >
-              {isCaptureHere && (
+              {isCaptureHere && !fogHidden && (
                 <>
                   <span key={`burst-${captureFx.seq}`} className="capture-burst" />
                   <span key={`ghost-${captureFx.seq}`} className="captured-ghost">
@@ -1214,7 +1265,7 @@ export default function ChessBoard({
                   </span>
                 </>
               )}
-              {piece && !isDraggingThis && (
+              {piece && !fogHidden && !isDraggingThis && (
                 <span
                   key={introActive ? `intro-${introKey}-${sq}` : `static-${sq}`}
                   className={[
@@ -1234,6 +1285,7 @@ export default function ChessBoard({
                   <PieceSvg color={piece.color} type={piece.type} className="square__piece" />
                 </span>
               )}
+              {fogHidden && <span className="square__fog-marker" aria-hidden="true">?</span>}
               {isWinKing && (
                 <span className="king-crown-badge" aria-hidden="true">
                   <SvgIcon name="crown" size={14} />
