@@ -339,6 +339,7 @@ function AppInner() {
   const [botThinking, setBotThinking] = useState(false);
   const [rightTab, setRightTab] = useState<'moves' | 'chat'>('moves');
   const [reviewIndex, setReviewIndex] = useState(-1);
+  const [boardFlipped, setBoardFlipped] = useState(false);
   const [archives, setArchives] = useState<ArchivedGame[]>(loadArchives);
   const [replayGame, setReplayGame] = useState<ArchivedGame | null>(null);
   const [nicknameInput, setNicknameInput] = useState(() => loadLocalProfile().name);
@@ -995,6 +996,7 @@ function AppInner() {
     setDrawOfferedByMe(false);
     setReviewIndex(-1);
     setPremove(null);
+    setBoardFlipped(false);
     setReplayGame(null);
     setLastEloDelta(null);
     setAppMode('play');
@@ -1453,6 +1455,7 @@ function AppInner() {
 
   const activePlayer = activePlayerOf(effectiveRoom);
   const playerColor: PieceColor = mySide || 'w';
+  const boardOrientation: PieceColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
   const bottomSide: PieceColor = playerColor;
   const topSide: PieceColor = playerColor === 'w' ? 'b' : 'w';
   const is2v2 = effectiveRoom?.mode === '2v2';
@@ -1732,6 +1735,7 @@ function AppInner() {
                   onArrowDraw={handleArrowDraw}
                   onClearArrows={handleClearArrows}
                   playerColor={playerColor}
+                  orientation={boardOrientation}
                   lastMove={lastMove}
                   moveBadge={lastMoveBadge}
                   coordinates={prefs.showCoordinates}
@@ -1785,6 +1789,17 @@ function AppInner() {
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                className="btn btn--sm btn--secondary board-flip-button"
+                onClick={() => setBoardFlipped(value => !value)}
+                title={boardFlipped ? 'Вернуть исходную ориентацию доски' : 'Перевернуть доску'}
+                aria-pressed={boardFlipped}
+              >
+                <SvgIcon name="flip" size={14} />
+                {boardFlipped ? 'Исходная ориентация' : 'Перевернуть доску'}
+              </button>
 
               <div className={is2v2 ? 'player-cards-row' : undefined}>
                 {bottomSlots.map((slot, idx) => (

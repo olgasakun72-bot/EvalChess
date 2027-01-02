@@ -43,8 +43,10 @@ interface ChessBoardProps {
   arrows?: Arrow[];
   onArrowDraw?: (from: string, to: string, color?: string, shape?: 'straight' | 'knight') => void;
   onClearArrows?: () => void;
-  /** Which color is at the bottom of the board */
+  /** Local player's color, used for arrow ownership and interaction hints. */
   playerColor?: 'w' | 'b';
+  /** Color at the bottom of the board; defaults to playerColor. */
+  orientation?: PieceColor;
   lastMove?: { from: string; to: string } | null;
   moveBadge?: { sq: string; classification: MoveClassification } | null;
   coordinates?: boolean;
@@ -422,6 +424,7 @@ export default function ChessBoard({
   onArrowDraw,
   onClearArrows,
   playerColor = 'w',
+  orientation,
   lastMove,
   moveBadge,
   coordinates = true,
@@ -512,7 +515,8 @@ export default function ChessBoard({
   const animSeqRef = useRef(0);
   const wasBroadcastingTacticRef = useRef(false);
 
-  const flipped = playerColor === 'b';
+  const boardSide = orientation ?? playerColor;
+  const flipped = boardSide === 'b';
   const liveFen = game.fen();
   const isCalcMode = allowCalcMode && ctrlHeld;
   const isRemoteTacticMode = Boolean(!isCalcMode && remoteTactic && remoteTactic.fen && remoteTactic.moves.length > 0);
@@ -1198,9 +1202,9 @@ export default function ChessBoard({
           const isCaptureHere = captureFx && captureFx.sq === sq;
           // Staggered royal wave from center files outward for dramatic entrance
           const centerDist = Math.abs(vCol - 3.5);
-          const rankOrder = piece?.color === playerColor ? (7 - vRow) : vRow;
+          const rankOrder = piece?.color === boardSide ? (7 - vRow) : vRow;
           const introDelayMs = Math.round(rankOrder * 55 + centerDist * 36);
-          const introDirClass = piece?.color === playerColor
+          const introDirClass = piece?.color === boardSide
             ? 'square__piece-wrap--intro-bottom'
             : 'square__piece-wrap--intro-top';
 
