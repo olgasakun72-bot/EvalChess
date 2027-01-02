@@ -623,10 +623,92 @@ body {
 
 .badge--brilliant { background: var(--teal-light); color: var(--teal); }
 .badge--great { background: var(--blue-light); color: var(--blue); }
+.badge--best { background: rgba(22, 163, 74, 0.16); color: #16A34A; }
+.badge--excellent { background: rgba(34, 197, 94, 0.16); color: #15803D; }
 .badge--good { background: var(--green-light); color: var(--green); }
-.badge--inaccuracy { background: var(--yellow-light); color: var(--yellow); }
+.badge--foresight { background: rgba(156, 107, 59, 0.18); color: #9C6B3B; }
+.badge--inaccuracy { background: var(--yellow-light); color: #B45309; }
 .badge--mistake { background: var(--orange-light); color: var(--orange); }
 .badge--blunder { background: var(--red-light); color: var(--red); }
+
+/* Admin-only auto-move toggle inside EvalSection hints */
+.eval-section__admin-auto {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.eval-section__auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.eval-section__auto-toggle input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.eval-section__auto-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.eval-section__auto-countdown {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-light);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.eval-section__auto-now {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--surface, #F3F4F6);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.eval-section__auto-now:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+:root[data-theme="night"] .eval-section__auto-now,
+:root[data-theme="black"] .eval-section__auto-now {
+  background: rgba(255, 255, 255, 0.06);
+  color: #E2E8F0;
+}
+
+:root[data-theme="night"] .badge--excellent,
+:root[data-theme="black"] .badge--excellent {
+  color: #4ADE80;
+}
+
+:root[data-theme="night"] .badge--inaccuracy,
+:root[data-theme="black"] .badge--inaccuracy {
+  color: #FACC15;
+}
 
 /* Eval bar */
 .eval-section {
