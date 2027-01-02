@@ -23,12 +23,23 @@ export interface RemoteVersionInfo {
   highlights: string[];
 }
 
-export const CURRENT_APP_VERSION = '1.5.0';
-export const CURRENT_VERSION_SHORT = 'v1.5';
+export const CURRENT_APP_VERSION = '1.5.1';
+export const CURRENT_VERSION_SHORT = 'v1.5.1';
 const SEEN_VERSION_KEY = 'evalchess_seen_version_v1';
 
 /** Public player-facing release history (safe for all players). */
 export const publicChangelog: ChangelogEntry[] = [
+  {
+    version: '1.5.1',
+    date: '2027-01-01',
+    isMajor: false,
+    title: 'Умная авто-отмена AFK, подтверждение реванша и кнопка старта',
+    changes: [
+      'Авто-отмена теперь отслеживает реальное бездействие (отсутствие движения мыши, касаний и клавиш 1 минуту) — можно спокойно обдумывать сложные ходы без риска обрыва партии',
+      'Реванш требует подтверждения от каждого игрока в комнате (1×1 и 2×2) с живыми индикаторами готовности и возможностью отмены',
+      'Добавлена кнопка «Начать партию» при сборе игроков в комнате — матч начинается только тогда, когда все готовы',
+    ],
+  },
   {
     version: '1.5.0',
     date: '2027-01-01',

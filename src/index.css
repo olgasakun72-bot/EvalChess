@@ -5060,3 +5060,93 @@ html, body {
   flex-wrap: wrap;
 }
 
+/* =========================================================================
+   Lobby «Начать партию» & All-Player Rematch Confirmation UI
+   ========================================================================= */
+.board-overlay-pill--start {
+  border-color: rgba(22, 163, 74, 0.45);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24);
+}
+
+.waiting-banner__start-btn {
+  background: #16A34A !important;
+  border-color: #16A34A !important;
+  color: #FFFFFF !important;
+  font-weight: 700;
+}
+
+.waiting-banner__start-btn:hover {
+  background: #15803D !important;
+  border-color: #15803D !important;
+}
+
+.btn--success {
+  background: #16A34A;
+  color: #FFFFFF;
+  border-color: #16A34A;
+}
+
+.btn--success:hover:not(:disabled) {
+  background: #15803D;
+  border-color: #15803D;
+}
+
+.rematch-votes-box {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+}
+
+.rematch-votes-box__title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.rematch-votes-box__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rematch-vote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-secondary);
+}
+
+.rematch-vote-chip.is-ready {
+  border-color: rgba(22, 163, 74, 0.45);
+  background: rgba(22, 163, 74, 0.12);
+  color: #16A34A;
+}
+
+.game-over-rematch-wait-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.game-over-rematch-wait-row .game-over-modal__rematch {
+  flex: 1;
+}
+
+.rematch-pill-status {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+
