@@ -17,6 +17,8 @@ interface AdminPanelProps {
   currentFen: string;
   onClose: () => void;
   onAccessChanged: () => void;
+  autoHintsEnabled: boolean;
+  onAutoHintsChange: (enabled: boolean) => void;
 }
 
 type AdminTab = 'analysis' | 'openings' | 'access';
@@ -65,7 +67,7 @@ function fenAfterLine(moves: string[]): string {
   return fen;
 }
 
-export default function AdminPanel({ currentFen, onClose, onAccessChanged }: AdminPanelProps) {
+export default function AdminPanel({ currentFen, onClose, onAccessChanged, autoHintsEnabled, onAutoHintsChange }: AdminPanelProps) {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [tab, setTab] = useState<AdminTab>('analysis');
   const [fen, setFen] = useState(currentFen);
@@ -263,6 +265,21 @@ export default function AdminPanel({ currentFen, onClose, onAccessChanged }: Adm
                   <div className="admin-section__heading">
                     <h4>Лучшие ходы</h4>
                     <span>Локальный движок · только для admin</span>
+                  </div>
+                  <div className="admin-live-note">
+                    <div>
+                      <strong>Авто-подсказки в реальном времени</strong>
+                      <span>{autoHintsEnabled ? 'включены' : 'выключены'}</span>
+                    </div>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={autoHintsEnabled}
+                        onChange={event => onAutoHintsChange(event.target.checked)}
+                      />
+                      Показывать лучший ход автоматически
+                    </label>
+                    <p>Обновляется после каждого хода без отдельной кнопки анализа.</p>
                   </div>
                   <label htmlFor="admin-fen">FEN позиции</label>
                   <input

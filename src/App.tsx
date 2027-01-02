@@ -8,6 +8,7 @@ import EvalSection from './components/EvalSection';
 import ChatPanel from './components/ChatPanel';
 import GameArchive from './components/GameArchive';
 import CreateRoomModal from './components/CreateRoomModal';
+import ChaosModePanel from './components/ChaosModePanel';
 import SettingsModal from './components/SettingsModal';
 import VisitorCounter from './components/VisitorCounter';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -19,11 +20,19 @@ import SvgIcon from './components/SvgIcon';
 import OpeningIndicator from './components/OpeningIndicator';
 import { usernameFromUser } from './lib/auth-profile';
 import {
-  playMove, playCapture, playCastle, playCheck, playGameOver, playClick,
+  playMove, playCapture, playCastle, playCheck, playGameOver, playClick, playChaos,
   setSoundsEnabled,
 } from './lib/sounds';
 import { chooseBotMoveAsync, evaluatePositionAsync, evaluatePositionWithBestMove } from './lib/stockfish';
 import { capturedSetsFromServerMoves, materialAdvantage } from './lib/game';
+import {
+  applyChaosSetup,
+  applyLocalChaosAction,
+  createChaosRoomState,
+  normalizeChaosSetup,
+  type ChaosAction,
+  type ChaosSetup,
+} from './lib/chaos';
 import { evaluatePlayedMove, evaluatePlayedMoveAsync } from './lib/evaluation';
 import {
   BOT_DIFFICULTY_LIST,
@@ -137,12 +146,6 @@ function loadLocalProfile(): { name: string; color: string } {
   } catch { return { name: '', color: '#4F46E5' }; }
 }
 
-function timersFromControl(timeControl: string): [number, number] {
-  const m = /^(\d+)/.exec(timeControl);
-  const seconds = (m ? Number(m[1]) : 10) * 60;
-  return [seconds, seconds];
-}
-
 function resolveSide(pref: SidePreference): PieceColor {
   if (pref === 'w' || pref === 'b') return pref;
   return Math.random() < 0.5 ? 'w' : 'b';
@@ -212,8 +215,8 @@ function createOfflineRoom(
   preferredSide: SidePreference = 'random',
   elo: number = DEFAULT_ELO,
   vsBot?: BotDifficulty,
+  chaosSetup?: ChaosSetup,
 ): RoomState {
-  const [w, b] = timersFromControl(timeControl);
   const mySide = resolveSide(preferredSide);
   const me: Player = {
     id: 'local-me',
@@ -246,17 +249,25 @@ function createOfflineRoom(
     });
   }
   const whitePlayer = players.find(p => p.side === 'w');
+  const initialGame = new Chess();
+  const normalizedChaos = normalizeChaosSetup(chaosSetup);
+  const applied = applyChaosSetup(initialGame, timeControl, normalizedChaos);
+  const chaos = normalizedChaos.enabled
+    ? createChaosRoomState(normalizedChaos, me.id, applied.removedSquare)
+    : null;
   return {
     roomId: `local-${Date.now()}`,
     code: 'ЛОКАЛЬНО',
     mode,
     timeControl,
-    fen: new Chess().fen(),
+    initialFen: applied.fen,
+    fen: applied.fen,
     moves: [],
     players,
     activePlayerId: whitePlayer?.id || null,
     myPlayerId: me.id,
-    timers: [w, b],
+    timers: applied.timers,
+    chaos,
     status: players.length >= 2 ? 'playing' : 'waiting',
     result: null,
     reason: null,
@@ -308,6 +319,7 @@ function AppInner() {
   const [isGlobalAdmin, setIsGlobalAdmin] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [adminRefreshKey, setAdminRefreshKey] = useState(0);
+  const [adminAutoHints, setAdminAutoHints] = useState(true);
   const openAdminPanel = useCallback(() => setShowAdminPanel(true), []);
   const handleAdminAccessChanged = useCallback(() => setAdminRefreshKey(value => value + 1), []);
   const [soundsEnabled, setSoundsEnabledState] = useState(() => {
@@ -347,6 +359,7 @@ function AppInner() {
   const [arrows, setArrows] = useState<Arrow[]>([]);
   const [premove, setPremove] = useState<Premove | null>(null);
   const [evalState, setEvalState] = useState<EvalState | null>(null);
+  const [adminLiveHint, setAdminLiveHint] = useState<{ fen: string; eval: EvalState } | null>(null);
   const [calcPreviewFen, setCalcPreviewFen] = useState<string | null>(null);
   const [analyzedMoves, setAnalyzedMoves] = useState<MoveRecord[]>([]);
   const [joinCode, setJoinCode] = useState(() => new URLSearchParams(window.location.search).get('room') || '');
@@ -361,6 +374,8 @@ function AppInner() {
   const [rightTab, setRightTab] = useState<'moves' | 'chat'>('moves');
   const [reviewIndex, setReviewIndex] = useState(-1);
   const [boardFlipped, setBoardFlipped] = useState(false);
+  const [chaosNow, setChaosNow] = useState(() => Date.now());
+  const [chaosFlipExit, setChaosFlipExit] = useState(false);
   const [archives, setArchives] = useState<ArchivedGame[]>(loadArchives);
   const [replayGame, setReplayGame] = useState<ArchivedGame | null>(null);
   const [nicknameInput, setNicknameInput] = useState(() => loadLocalProfile().name);
@@ -377,6 +392,9 @@ function AppInner() {
   const moveAnalysisCacheRef = useRef<Map<string, MoveRecord>>(new Map());
   const latestRoomRef = useRef<RoomState | null>(null);
   const latestOfflineRef = useRef<RoomState | null>(null);
+  const previousChaosFlipRef = useRef(false);
+  const chaosSoundRoomRef = useRef<string | null>(null);
+  const chaosSoundSeqRef = useRef(0);
   const createDefaultsRef = useRef<{ mode: GameMode; timeControl: string; preferredSide: SidePreference }>({
     mode: '1v1',
     timeControl: '10+5',
@@ -408,6 +426,65 @@ function AppInner() {
   const myPlayer = effectiveRoom?.players.find(p => p.id === effectiveRoom.myPlayerId) || null;
   const mySide = myPlayer?.side ?? null;
   const isAdmin = Boolean(myPlayer?.isAdmin);
+  const chaos = effectiveRoom?.chaos || null;
+  const chaosFlipActive = Boolean(
+    chaos?.enabled && chaos.active?.flipUntil && chaosNow < chaos.active.flipUntil,
+  );
+  const chaosFogActive = Boolean(
+    chaos?.enabled && chaos.active?.fogUntilMove != null &&
+    (effectiveRoom?.moves.length || 0) < chaos.active.fogUntilMove,
+  );
+  const chaosInvertActive = Boolean(
+    chaos?.enabled && chaos.active?.invertUntilMove != null &&
+    (effectiveRoom?.moves.length || 0) < chaos.active.invertUntilMove,
+  );
+  const chaosSoundSeq = chaos?.active?.soundSeq || 0;
+
+  useEffect(() => {
+    if (!chaos?.enabled || (!chaos.active?.flipUntil && !chaos.active?.shakeUntil)) return;
+    const update = () => setChaosNow(Date.now());
+    update();
+    const interval = setInterval(update, 250);
+    return () => clearInterval(interval);
+  }, [chaos?.enabled, chaos?.active?.flipUntil, chaos?.active?.shakeUntil, effectiveRoom?.roomId]);
+
+  useEffect(() => {
+    if (chaosFlipActive) {
+      previousChaosFlipRef.current = true;
+      setChaosFlipExit(false);
+      return;
+    }
+    if (!previousChaosFlipRef.current) return;
+    previousChaosFlipRef.current = false;
+    setChaosFlipExit(true);
+    const timer = setTimeout(() => setChaosFlipExit(false), 450);
+    return () => clearTimeout(timer);
+  }, [chaosFlipActive]);
+
+  useEffect(() => {
+    const roomId = effectiveRoom?.roomId || 'none';
+    if (chaosSoundRoomRef.current !== roomId) {
+      chaosSoundRoomRef.current = roomId;
+      chaosSoundSeqRef.current = chaosSoundSeq;
+      return;
+    }
+    if (chaosSoundSeq !== chaosSoundSeqRef.current) {
+      chaosSoundSeqRef.current = chaosSoundSeq;
+      if (chaosSoundSeq > 0) playChaos();
+    }
+  }, [effectiveRoom?.roomId, chaosSoundSeq]);
+
+  const handleChaosAction = useCallback((action: ChaosAction) => {
+    if (room && isWsConnected()) {
+      sendWs({ type: 'chaos_action', action });
+      return;
+    }
+    if (offlineRoom) {
+      setOfflineRoom(prev => prev
+        ? applyLocalChaosAction(prev, action, prev.myPlayerId || 'local-me')
+        : prev);
+    }
+  }, [room, offlineRoom]);
 
   // -------------------------------------------------------------------------
   // WebSocket connection & message handling
@@ -601,7 +678,7 @@ function AppInner() {
   // -------------------------------------------------------------------------
   useEffect(() => {
     const raw = effectiveRoom?.moves || [];
-    const rId = effectiveRoom?.roomId || 'none';
+    const rId = `${effectiveRoom?.roomId || 'none'}:${effectiveRoom?.initialFen || 'standard'}`;
     if (raw.length === 0) {
       setAnalyzedMoves([]);
       return;
@@ -634,7 +711,7 @@ function AppInner() {
     let cancelled = false;
     (async () => {
       const full: MoveRecord[] = [...quick];
-      const replay = new Chess();
+      const replay = new Chess(effectiveRoom?.initialFen || undefined);
 
       for (let i = 0; i < raw.length; i++) {
         if (cancelled) return;
@@ -679,7 +756,7 @@ function AppInner() {
     return () => {
       cancelled = true;
     };
-  }, [effectiveRoom?.roomId, effectiveRoom?.moves]);
+  }, [effectiveRoom?.roomId, effectiveRoom?.moves, effectiveRoom?.initialFen]);
 
   // -------------------------------------------------------------------------
   // Live evaluation (advantage bar ONLY — runs off-thread & reuses analyzed move eval!)
@@ -687,7 +764,7 @@ function AppInner() {
   const displayedFen = useMemo(() => {
     if (!effectiveRoom) return new Chess().fen();
     if (reviewIndex >= 0) {
-      const chess = new Chess();
+      const chess = new Chess(effectiveRoom.initialFen || undefined);
       for (let i = 0; i <= reviewIndex && i < effectiveRoom.moves.length; i++) {
         try {
           chess.move({ from: effectiveRoom.moves[i].from, to: effectiveRoom.moves[i].to, promotion: 'q' });
@@ -696,7 +773,7 @@ function AppInner() {
       return chess.fen();
     }
     return effectiveRoom.fen;
-  }, [effectiveRoom?.fen, effectiveRoom?.moves, reviewIndex]);
+  }, [effectiveRoom?.fen, effectiveRoom?.initialFen, effectiveRoom?.moves, reviewIndex]);
 
   const evalTargetFen = calcPreviewFen || displayedFen;
 
@@ -722,6 +799,8 @@ function AppInner() {
   }, [calcPreviewFen, reviewIndex, analyzedMoves, isGlobalAdmin]);
 
   useEffect(() => {
+    // Admin live hints have their own current-FEN pipeline below.
+    if (isGlobalAdmin) return;
     if (reusedLiveEval) {
       setEvalState(reusedLiveEval);
       return;
@@ -740,7 +819,34 @@ function AppInner() {
     return () => {
       cancelled = true;
     };
-  }, [evalTargetFen, reusedLiveEval]);
+  }, [evalTargetFen, reusedLiveEval, isGlobalAdmin]);
+
+  // Automatic admin hints: no button and no stale move while a new FEN is analyzed.
+  useEffect(() => {
+    if (!isGlobalAdmin) {
+      setAdminLiveHint(null);
+      return;
+    }
+    let cancelled = false;
+    const fen = evalTargetFen;
+    setAdminLiveHint(null);
+    evaluatePositionAsync(fen, 2).then(result => {
+      if (cancelled) return;
+      setAdminLiveHint({
+        fen,
+        eval: {
+          score: result.score,
+          bestMove: result.bestMove || '',
+          bestMoveSan: result.bestMoveSan || '',
+          depth: result.depth,
+          mate: result.mate,
+        },
+      });
+    }).catch(() => {
+      if (!cancelled) setAdminLiveHint(null);
+    });
+    return () => { cancelled = true; };
+  }, [isGlobalAdmin, evalTargetFen]);
 
   // Smooth 1s visual clock tick for ONLINE games (snaps to exact authoritative server timers on every move/sync!)
   useEffect(() => {
@@ -913,11 +1019,11 @@ function AppInner() {
     // Ensure every move has full analysis saved into the archive so History Replay opens instantly
     const cache = moveAnalysisCacheRef.current;
     const finalMoves: MoveRecord[] = [];
-    const replay = new Chess();
+    const replay = new Chess(effectiveRoom.initialFen || undefined);
     for (let i = 0; i < effectiveRoom.moves.length; i++) {
       const m = effectiveRoom.moves[i];
       const fenBefore = replay.fen();
-      const cacheKey = `${effectiveRoom.roomId}:${i}:${m.from}${m.to}:${m.san}`;
+      const cacheKey = `${effectiveRoom.roomId}:${effectiveRoom.initialFen || 'standard'}:${i}:${m.from}${m.to}:${m.san}`;
       let mv;
       try { mv = replay.move({ from: m.from, to: m.to, promotion: 'q' }); } catch { mv = null; }
       const cached = cache.get(cacheKey);
@@ -969,6 +1075,7 @@ function AppInner() {
       players: effectiveRoom.players.map(p => p.name),
       result: outcome,
       pgn: pgnFromMoves(effectiveRoom.moves),
+      initialFen: effectiveRoom.initialFen,
       moves: finalMoves,
       accuracy,
       eloDelta: delta,
@@ -989,7 +1096,7 @@ function AppInner() {
     } else {
       setShowGameOverModal(true);
     }
-  }, [effectiveRoom?.result, effectiveRoom?.roomId, effectiveRoom?.moves.length]);
+  }, [effectiveRoom?.result, effectiveRoom?.roomId, effectiveRoom?.moves.length, effectiveRoom?.initialFen]);
 
   // -------------------------------------------------------------------------
   // Actions
@@ -1009,7 +1116,9 @@ function AppInner() {
     nickname?: string,
     preferredSide: SidePreference = prefs.defaultSide,
     vsBot?: BotDifficulty,
+    chaosSetup?: ChaosSetup,
   ) => {
+    const effectiveChaos = vsBot ? undefined : chaosSetup;
     createDefaultsRef.current = { mode, timeControl, preferredSide };
     manualLeaveRef.current = false;
     setShowCreateModal(false);
@@ -1038,7 +1147,7 @@ function AppInner() {
       roomIdRef.current = null;
       setRoom(null);
       setOfflineRoom(null);
-      sendWs({ type: 'create_room', mode, timeControl, preferredSide });
+      sendWs({ type: 'create_room', mode, timeControl, preferredSide, chaos: effectiveChaos });
     } else {
       const local = createOfflineRoom(
         { ...profile, name: roomName },
@@ -1047,6 +1156,7 @@ function AppInner() {
         preferredSide,
         eloRecord.elo,
         mode === '1v1' ? vsBot : undefined,
+        effectiveChaos,
       );
       roomIdRef.current = null;
       setRoom(null);
@@ -1157,6 +1267,7 @@ function AppInner() {
         nextSide,
         eloRecord.elo,
         bot ? (bot.botDifficulty || offlineRoom.botDifficulty || prefs.botDifficulty) : undefined,
+        offlineRoom.chaos || undefined,
       );
       setOfflineRoom(next);
       notify('Реванш начался — стороны поменялись!');
@@ -1427,14 +1538,14 @@ function AppInner() {
 
   // Opening detection needs SAN/UCI history, not just a FEN snapshot.
   const openingGame = useMemo(() => {
-    const replay = new Chess();
+    const replay = new Chess(effectiveRoom?.initialFen || undefined);
     for (const move of effectiveRoom?.moves || []) {
       try {
         replay.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
       } catch { break; }
     }
     return replay;
-  }, [effectiveRoom?.roomId, effectiveRoom?.moves]);
+  }, [effectiveRoom?.roomId, effectiveRoom?.initialFen, effectiveRoom?.moves]);
 
   const displayedMoveIdx = useMemo(() => {
     if (!effectiveRoom?.moves.length) return -1;
@@ -1470,6 +1581,7 @@ function AppInner() {
       players: effectiveRoom.players.map(p => p.name),
       result: outcome,
       pgn: pgnFromMoves(effectiveRoom.moves),
+      initialFen: effectiveRoom.initialFen,
       moves: analyzedMoves,
       accuracy: {},
       eloDelta: lastEloDelta ?? undefined,
@@ -1478,7 +1590,10 @@ function AppInner() {
 
   const activePlayer = activePlayerOf(effectiveRoom);
   const playerColor: PieceColor = mySide || 'w';
-  const boardOrientation: PieceColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
+  const manualBoardOrientation: PieceColor = boardFlipped ? (playerColor === 'w' ? 'b' : 'w') : playerColor;
+  const boardOrientation: PieceColor = chaosFlipActive
+    ? (manualBoardOrientation === 'w' ? 'b' : 'w')
+    : manualBoardOrientation;
   const bottomSide: PieceColor = playerColor;
   const topSide: PieceColor = playerColor === 'w' ? 'b' : 'w';
   const is2v2 = effectiveRoom?.mode === '2v2';
@@ -1618,6 +1733,11 @@ function AppInner() {
             {effectiveRoom?.mode === '2v2' ? '2 на 2' : '1 на 1'}
           </div>
           <div className="top-bar__control">{effectiveRoom?.timeControl || '10+5'}</div>
+          {effectiveRoom?.chaos?.enabled && (
+            <div className="top-bar__mode top-bar__mode--chaos" title="Приватный фановый режим с видимыми модификаторами">
+              Chaos Mode
+            </div>
+          )}
           <div className="top-bar__elo" title={`Сыграно партий: ${eloRecord.games}`}>
             ELO {eloRecord.elo}
           </div>
@@ -1715,6 +1835,8 @@ function AppInner() {
             currentFen={displayedFen}
             onClose={() => setShowAdminPanel(false)}
             onAccessChanged={handleAdminAccessChanged}
+            autoHintsEnabled={adminAutoHints}
+            onAutoHintsChange={setAdminAutoHints}
           />
         </Suspense>
       )}
@@ -1787,6 +1909,12 @@ function AppInner() {
                   introKey={gameIntroKey}
                   introBanner={introBanner}
                   gameEndFx={gameEndFx}
+                  chaosFlip={chaosFlipActive}
+                  chaosFlipExit={chaosFlipExit}
+                  fogOfWar={chaosFogActive && reviewIndex === -1}
+                  fogColor={mySide || undefined}
+                  invertSquares={chaosInvertActive && reviewIndex === -1}
+                  shakeSeq={chaos?.active?.shakeSeq || 0}
                 />
 
                 {premove && (
@@ -1965,6 +2093,14 @@ function AppInner() {
                   </div>
                 </div>
 
+                {effectiveRoom && (
+                  <ChaosModePanel
+                    room={effectiveRoom}
+                    now={chaosNow}
+                    onAction={handleChaosAction}
+                  />
+                )}
+
                 <OpeningIndicator game={openingGame} />
 
                 {/* Incoming online Draw Offer banner */}
@@ -2081,8 +2217,11 @@ function AppInner() {
 
                 {/* Best moves stay hidden from regular players; the verified admin role can opt in. */}
                 <EvalSection
-                  eval={evalState}
-                  showBestMove={isGlobalAdmin}
+                  eval={isGlobalAdmin
+                    ? (adminLiveHint?.fen === evalTargetFen ? adminLiveHint.eval : null)
+                    : evalState}
+                  showBestMove={isGlobalAdmin && adminAutoHints && adminLiveHint?.fen === evalTargetFen}
+                  autoHint={isGlobalAdmin && adminAutoHints}
                   isCalcPreview={Boolean(calcPreviewFen)}
                 />
 

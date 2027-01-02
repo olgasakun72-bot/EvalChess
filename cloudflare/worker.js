@@ -1,5 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Chess } from 'chess.js';
+import {
+  normalizeChaosSetup,
+  createChaosRoomState,
+  applyChaosSetup,
+  emptyChaosActive,
+  chaosReady,
+} from './chaos.mjs';
 
 const AVATAR_PALETTE = [
   '#4F46E5', '#0EA5E9', '#10B981', '#F59E0B',
@@ -44,6 +51,56 @@ function getTimeControlSeconds(tc) {
   return [Number(match[1]) * 60, Number(match[2])];
 }
 
+function applyChaosAction(room, player, action) {
+  const chaos = room?.chaos;
+  if (!chaos || !player) return false;
+  const now = Date.now();
+
+  if (action === 'accept') {
+    if (!chaos.enabled) return false;
+    if (!Array.isArray(chaos.acceptedBy)) chaos.acceptedBy = [];
+    if (!chaos.acceptedBy.includes(player.id)) chaos.acceptedBy.push(player.id);
+    return true;
+  }
+
+  if (action === 'reset') {
+    const fresh = room.moves.length === 0;
+    room.chaos = {
+      ...chaos,
+      enabled: false,
+      handicap: fresh ? 'none' : chaos.handicap,
+      acceptedBy: [],
+      active: emptyChaosActive(),
+      removedSquare: fresh ? null : chaos.removedSquare,
+    };
+    if (fresh) {
+      const game = new Chess();
+      const applied = applyChaosSetup(game, room.timeControl, { ...room.chaos, enabled: false });
+      room.initialFen = applied.fen;
+      room.fen = applied.fen;
+      room.timers = applied.timers;
+      room.lastTickAt = null;
+    }
+    return true;
+  }
+
+  if (!chaos.enabled || !chaosReady(room)) return false;
+  const active = { ...emptyChaosActive(), ...chaos.active };
+  switch (action) {
+    case 'flip': active.flipUntil = now + 10_000; break;
+    case 'fog': active.fogUntilMove = room.moves.length + 1; break;
+    case 'invert': active.invertUntilMove = room.moves.length + 1; break;
+    case 'shake':
+      active.shakeUntil = now + 1_200;
+      active.shakeSeq = (active.shakeSeq || 0) + 1;
+      break;
+    case 'sound': active.soundSeq = (active.soundSeq || 0) + 1; break;
+    default: return false;
+  }
+  room.chaos.active = active;
+  return true;
+}
+
 function getActivePlayer(room) {
   const game = new Chess(room.fen);
   const side = game.turn();
@@ -57,6 +114,7 @@ function getActivePlayer(room) {
 
 function roomStatus(room) {
   if (room.result) return 'finished';
+  if (!chaosReady(room)) return 'waiting';
   const hasW = room.players.some(p => p.side === 'w');
   const hasB = room.players.some(p => p.side === 'b');
   return hasW && hasB ? 'playing' : 'waiting';
@@ -104,6 +162,7 @@ function serializeRoom(room, recipientId = null) {
     code: room.code,
     mode: room.mode,
     timeControl: room.timeControl,
+    initialFen: room.initialFen ?? new Chess().fen(),
     fen: room.fen,
     moves: room.moves,
     players: room.players.map(publicPlayer),
@@ -115,6 +174,7 @@ function serializeRoom(room, recipientId = null) {
     reason: room.reason ?? null,
     botOwnerId: room.botOwnerId ?? null,
     botDifficulty: room.botDifficulty ?? null,
+    chaos: room.chaos ?? null,
     createdAt: room.createdAt,
   };
 }
@@ -454,21 +514,25 @@ export class EvalChessHub extends DurableObject {
           if (att.roomId) this.detachSocket(ws);
           const mode = msg.mode === '2v2' ? '2v2' : '1v1';
           const timeControl = String(msg.timeControl || '10+5').slice(0, 10);
-          const [initial] = getTimeControlSeconds(timeControl);
+          const chaosSetup = normalizeChaosSetup(msg.chaos);
+          const game = new Chess();
+          const applied = applyChaosSetup(game, timeControl, chaosSetup);
 
           const room = {
             id: randomBytesHex(6),
             code: this.generateCode(),
             mode,
             timeControl,
-            fen: new Chess().fen(),
+            initialFen: applied.fen,
+            fen: applied.fen,
             players: [],
             moves: [],
-            timers: [initial, initial],
+            timers: applied.timers,
             result: null,
             reason: null,
             botOwnerId: null,
             botDifficulty: null,
+            chaos: chaosSetup.enabled ? createChaosRoomState(chaosSetup, '', applied.removedSquare) : null,
             lastTickAt: null,
             createdAt: Date.now(),
           };
@@ -485,6 +549,7 @@ export class EvalChessHub extends DurableObject {
             connected: true,
             disconnectedAt: null,
           };
+          if (room.chaos) room.chaos.acceptedBy = [me.id];
           if (msg.preferredSide === 'w' || msg.preferredSide === 'b') {
             me.side = msg.preferredSide;
           } else if (msg.preferredSide === 'random') {
@@ -590,9 +655,21 @@ export class EvalChessHub extends DurableObject {
           break;
         }
 
+        case 'chaos_action': {
+          const room = att.roomId && this.rooms.get(att.roomId);
+          const me = room?.players.find(p => p.id === att.playerId);
+          if (!room || !me) break;
+          if (!applyChaosAction(room, me, String(msg.action || ''))) {
+            return this.send(ws, { type: 'error', message: 'Сначала подтвердите условия Chaos Mode' });
+          }
+          this.saveRoom(room);
+          this.broadcastState(room, 'room_state');
+          break;
+        }
+
         case 'make_move': {
           const room = att.roomId && this.rooms.get(att.roomId);
-          if (!room || room.result) break;
+          if (!room || room.result || roomStatus(room) !== 'playing') break;
           const active = getActivePlayer(room);
           const me = room.players.find(p => p.id === att.playerId);
           if (!active || !me) break;
@@ -643,6 +720,10 @@ export class EvalChessHub extends DurableObject {
           };
           room.fen = game.fen();
           room.moves.push(record);
+          if (room.chaos?.active) {
+            if (room.chaos.active.fogUntilMove != null && room.chaos.active.fogUntilMove <= room.moves.length) room.chaos.active.fogUntilMove = null;
+            if (room.chaos.active.invertUntilMove != null && room.chaos.active.invertUntilMove <= room.moves.length) room.chaos.active.invertUntilMove = null;
+          }
 
           let result = null;
           let reason = null;
@@ -855,10 +936,17 @@ export class EvalChessHub extends DurableObject {
         case 'rematch': {
           const room = att.roomId && this.rooms.get(att.roomId);
           if (!room) break;
-          const [initial] = getTimeControlSeconds(room.timeControl);
-          room.fen = new Chess().fen();
+          const game = new Chess();
+          const chaosSetup = room.chaos?.enabled ? room.chaos : normalizeChaosSetup(null);
+          const applied = applyChaosSetup(game, room.timeControl, chaosSetup);
+          room.initialFen = applied.fen;
+          room.fen = applied.fen;
           room.moves = [];
-          room.timers = [initial, initial];
+          room.timers = applied.timers;
+          if (room.chaos) {
+            room.chaos.active = emptyChaosActive();
+            room.chaos.removedSquare = applied.removedSquare;
+          }
           room.result = null;
           room.reason = null;
           room.drawOfferFrom = null;
