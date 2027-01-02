@@ -338,19 +338,24 @@ body {
 
 /* Button hover & press effects */
 .btn {
-  transition: all 0.15s ease-out;
   position: relative;
   overflow: hidden;
+  transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out, box-shadow 160ms ease-out, transform 140ms ease-out;
 }
 
-.btn:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+.btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 10px rgba(79, 70, 229, 0.10);
 }
 
-.btn:active {
-  transform: scale(0.96);
+.btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
   box-shadow: none;
+}
+
+.btn:focus-visible {
+  outline: 3px solid rgba(79, 70, 229, 0.22);
+  outline-offset: 2px;
 }
 
 /* Puzzle feedback */
@@ -1567,9 +1572,17 @@ button:disabled { cursor: not-allowed; opacity: 0.48; transform: none !important
 .puzzle-hint-button { margin-top: 14px; }
 .puzzle-hint { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--yellow-light); color: #92400E; font-size: 13px; }
 .puzzle-footer { justify-content: space-between; }
-button { transition: background 0.15s ease-out, color 0.15s ease-out, border-color 0.15s ease-out, transform 0.1s ease-out, box-shadow 0.15s ease-out; }
-button:hover:not(:disabled) { filter: brightness(0.98); }
-button:active:not(:disabled) { transform: scale(0.95); }
+button {
+  transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out, box-shadow 160ms ease-out, transform 140ms ease-out;
+  -webkit-tap-highlight-color: transparent;
+}
+button:hover:not(:disabled) { filter: none; }
+button:not(.btn):hover:not(:disabled) { transform: translateY(-1px); }
+button:not(.btn):active:not(:disabled) { transform: translateY(0) scale(0.97); }
+button:focus-visible { outline: 3px solid rgba(79, 70, 229, 0.22); outline-offset: 2px; }
+.btn--primary:hover:not(:disabled) { background: #4338CA; }
+.btn--secondary:hover:not(:disabled) { background: #F3F4F6; border-color: #C7D2FE; color: var(--accent); }
+.btn--ghost:hover:not(:disabled) { background: var(--accent-light); color: var(--accent); }
 
 /* Opening book and account */
 .opening-indicator {
@@ -1661,6 +1674,23 @@ button:active:not(:disabled) { transform: scale(0.95); }
 @keyframes archive-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes eval-in { from { opacity: .35; transform: translateY(-2px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes notice-in { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: scale(1); } }
+
+/* Small hover details for tabs, cards and form controls. */
+.chat-tab:hover:not(:disabled), .side-tabs button:hover:not(:disabled) {
+  background: var(--accent-light);
+  color: var(--accent);
+}
+.chat-tab--active:hover:not(:disabled) { background: #4338CA; color: white; }
+.side-tabs button.active:hover:not(:disabled) { background: transparent; }
+button.moves-panel__move:hover:not(:disabled) { background: #F3F4F6; transform: none; }
+.auth-switch-hint button:hover:not(:disabled) { transform: none; color: #4338CA; }
+.account-chip__avatar { transition: transform 160ms ease-out; }
+.account-chip:hover .account-chip__avatar { transform: scale(1.08) rotate(-4deg); }
+.archive-item { transition: background 160ms ease-out, transform 160ms ease-out, box-shadow 160ms ease-out; }
+.archive-item:hover { background: #F9FAFB; transform: translateX(3px); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04); }
+.player-card { transition: border-color 160ms ease-out, box-shadow 160ms ease-out; }
+.player-card:hover { border-color: #DDE2F5; }
+.modal__body input:focus, .modal__body select:focus { box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
