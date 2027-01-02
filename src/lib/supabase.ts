@@ -2,8 +2,8 @@ import { createClient } from '@supabase/supabase-js';
 
 // The publishable key is safe to use in a browser. Environment variables can
 // override it for another Supabase project without changing the UI code.
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://fhztaynewakwutpemmrl.supabase.co';
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZoenRheW5ld2Frd3V0cGVtbXJsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU3NTUxMzksImV4cCI6MjA5MTMzMTEzOX0.AQqjpCqq64KOKUBnoIpYiPakUfZTRZxIYpD4wDe9vLk';
+const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL || 'https://fhztaynewakwutpemmrl.supabase.co';
+const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZoenRheW5ld2Frd3V0cGVtbXJsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU3NTUxMzksImV4cCI6MjA5MTMzMTEzOX0.AQqjpCqq64KOKUBnoIpYiPakUfZTRZxIYpD4wDe9vLk';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
