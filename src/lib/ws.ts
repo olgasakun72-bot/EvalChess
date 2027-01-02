@@ -18,11 +18,11 @@ export type WsMessage =
   | { type: 'create_room'; mode: GameMode; timeControl: string; preferredSide?: SidePreference; chaos?: ChaosSetup; elo?: number }
   | { type: 'chaos_action'; action: ChaosAction }
   | { type: 'join_room'; roomId: string; playerId?: string; elo?: number }
-  | { type: 'sync_room' }
+  | { type: 'sync_room'; roomCode?: string; playerId?: string }
   | { type: 'ping' }
   | { type: 'leave_room' }
   | { type: 'enable_bot'; difficulty?: BotDifficulty }
-  | { type: 'make_move'; from: string; to: string; promotion?: string; byBot?: boolean }
+  | { type: 'make_move'; from: string; to: string; promotion?: string; byBot?: boolean; roomCode?: string; playerId?: string }
   | { type: 'assign_players'; assignments: { playerId: string; side: PieceColor; seat: number }[] }
   | { type: 'chat_message'; text: string; teamChat: boolean }
   | { type: 'draw_arrow'; from: string; to: string; color: string; shape?: 'straight' | 'knight'; remove?: boolean }
@@ -52,6 +52,8 @@ export type WsResponse =
       moves: ServerMove[];
       activePlayerId: string | null;
       timers: number[];
+      turnStartedAt?: number | null;
+      serverNow?: number;
       result: string | null;
       reason: string | null;
     }
@@ -144,6 +146,21 @@ function resolveServerEndpoint(): string {
   return normalizeWsUrl(BUILTIN_CLOUD_WS);
 }
 
+let pongWatchTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingOutbox: Array<{ type: string; encoded: string; queuedAt: number }> = [];
+const QUEUEABLE_WS_TYPES = new Set([
+  'make_move',
+  'create_room',
+  'join_room',
+  'enable_bot',
+  'resign',
+  'rematch',
+  'update_profile',
+  'chaos_action',
+  'offer_draw',
+  'respond_draw',
+]);
+
 function stopTimers() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -153,16 +170,28 @@ function stopTimers() {
     clearInterval(keepaliveTimer);
     keepaliveTimer = null;
   }
+  if (pongWatchTimer) {
+    clearTimeout(pongWatchTimer);
+    pongWatchTimer = null;
+  }
+}
+
+function flushOutbox(socket: WebSocket) {
+  if (socket.readyState !== WebSocket.OPEN || pendingOutbox.length === 0) return;
+  const now = Date.now();
+  const items = pendingOutbox.splice(0, pendingOutbox.length);
+  for (const item of items) {
+    if (now - item.queuedAt > 15_000) continue;
+    try { socket.send(item.encoded); } catch { /* */ }
+  }
 }
 
 function scheduleReconnect() {
   if (manualClose || reconnectTimer) return;
-  // Do not waste battery/network reconnecting while tab is hidden or device is offline
-  if (typeof document !== 'undefined' && document.hidden) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
-  // Smooth capped exponential backoff: 1.5s -> 3s -> 6s -> 12s -> 20s (no constant hammering!)
-  const delays = [1500, 3000, 6000, 12000, 20000];
+  // Fast initial recovery (400ms -> 1s -> 2s -> 4s -> 8s) so live games never stall!
+  const delays = [400, 1000, 2000, 4000, 8000];
   const delay = delays[Math.min(reconnectAttempt, delays.length - 1)];
   reconnectAttempt++;
   reconnectTimer = setTimeout(() => {
@@ -181,7 +210,8 @@ function bindLifecycleListeners() {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     if (ws && ws.readyState === WebSocket.OPEN) {
-      // Tab/phone just woke up — pull authoritative room state immediately!
+      // Tab/phone just woke up — verify liveness with ping & pull authoritative room state
+      try { ws.send('{"type":"ping"}'); } catch { /* */ }
       sendWs({ type: 'sync_room' });
     } else if (!ws || ws.readyState === WebSocket.CLOSED) {
       reconnectAttempt = 0;
@@ -238,19 +268,34 @@ export function connectWs(): Promise<void> {
       ws = socket;
 
       socket.onopen = () => {
+        if (ws !== socket) return;
         reconnectAttempt = 0;
         setStatus('connected');
-        // Ultra-lightweight 45s keepalive ping solely to keep mobile/NAT WebSockets open (zero HTTP checks!)
+        // 20s keepalive + 8s pong watchdog keeps Cloudflare Workers & mobile NATs continuously alive
         if (keepaliveTimer) clearInterval(keepaliveTimer);
         keepaliveTimer = setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN && (typeof document === 'undefined' || !document.hidden)) {
-            try { socket.send('{"type":"ping"}'); } catch { /* */ }
-          }
-        }, 45_000);
+          if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+          if (pongWatchTimer) clearTimeout(pongWatchTimer);
+          try {
+            socket.send('{"type":"ping"}');
+            pongWatchTimer = setTimeout(() => {
+              if (ws === socket && socket.readyState === WebSocket.OPEN) {
+                try { socket.close(); } catch { /* force clean recovery of silent half-open socket */ }
+              }
+            }, 8_000);
+          } catch { /* */ }
+        }, 20_000);
+        // Flush any queued moves/actions immediately after room re-attach runs
+        setTimeout(() => flushOutbox(socket), 40);
         resolve();
       };
 
       socket.onmessage = (event) => {
+        if (ws !== socket) return;
+        if (pongWatchTimer) {
+          clearTimeout(pongWatchTimer);
+          pongWatchTimer = null;
+        }
         try {
           const msg = JSON.parse(event.data) as WsResponse;
           if (msg.type === 'pong') return;
@@ -274,6 +319,10 @@ export function connectWs(): Promise<void> {
           if (keepaliveTimer) {
             clearInterval(keepaliveTimer);
             keepaliveTimer = null;
+          }
+          if (pongWatchTimer) {
+            clearTimeout(pongWatchTimer);
+            pongWatchTimer = null;
           }
         }
         setStatus('disconnected');
@@ -303,7 +352,24 @@ export function reconnectWsNow(): Promise<void> {
 
 export function sendWs(msg: WsMessage): boolean {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
+    try {
+      ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      /* fall through to queue */
+    }
+  }
+  const type = String(msg.type || '');
+  if (QUEUEABLE_WS_TYPES.has(type)) {
+    const encoded = JSON.stringify(msg);
+    const dupIdx = pendingOutbox.findIndex(
+      m => m.type === type && (type === 'update_profile' || m.encoded === encoded),
+    );
+    if (dupIdx !== -1) pendingOutbox.splice(dupIdx, 1);
+    pendingOutbox.push({ type, encoded, queuedAt: Date.now() });
+    if (!manualClose && (!ws || ws.readyState === WebSocket.CLOSED)) {
+      connectWs().catch(() => {});
+    }
     return true;
   }
   return false;

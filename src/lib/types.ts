@@ -62,6 +62,12 @@ export interface RoomState {
   botDifficulty?: BotDifficulty;
   /** Optional consensual fun-mode state for a private room. */
   chaos?: ChaosRoomState | null;
+  /** Epoch ms when the current active player's turn began (for 60s inactivity auto-abort) */
+  turnStartedAt?: number | null;
+  /** Inactivity abort threshold in ms (default 60_000) */
+  inactivityAbortMs?: number;
+  /** Server timestamp for synchronized timers & inactivity clocks */
+  serverNow?: number;
   createdAt: number;
 }
 

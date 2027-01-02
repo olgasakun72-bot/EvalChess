@@ -21,6 +21,8 @@ export type IconName =
   | 'oled'
   | 'eye'
   // Players & Modes
+  | 'user'
+  | 'plus'
   | 'bot'
   | 'users'
   | 'dice'
@@ -69,6 +71,17 @@ export const ICON_URLS: Record<IconName, string> = {
       <circle cx="12" cy="5" r="1.4" fill="#F59E0B"/>
       <circle cx="3.8" cy="8.2" r="1.2" fill="#F59E0B"/>
       <circle cx="20.2" cy="8.2" r="1.2" fill="#F59E0B"/>
+    </svg>
+  `),
+  user: svgDataUrl(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="8" r="4" fill="#6366F1" stroke="#312E81" stroke-width="1.5"/>
+      <path d="M4.5 20c0-3.6 3.4-6.2 7.5-6.2s7.5 2.6 7.5 6.2" fill="#818CF8" stroke="#312E81" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>
+  `),
+  plus: svgDataUrl(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+      <path d="M12 5v14M5 12h14" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>
     </svg>
   `),
   play: svgDataUrl(`

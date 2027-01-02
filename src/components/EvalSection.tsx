@@ -123,7 +123,7 @@ export default function EvalSection({
 
       {showBestMove && (
         <div className="eval-section__best">
-          <span>Лучший ход{autoHint ? ' · авто' : ''}:</span>
+          <span>Лучший ход{autoHint ? ' · 4000 ELO' : ''}:</span>
           <span className="eval-section__best-move">
             {evalState.bestMoveSan
               ? `${evalState.bestMoveSan} (${evalState.bestMove})`
